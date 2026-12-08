@@ -37,7 +37,9 @@ _ARCHITECTURE_MAP: dict[str, str] = {
 }
 
 # Regex to extract size label from model name/path.
-# Matches patterns like "8B", "72b", "0.5B", "1.5B", "4b"
+# Matches patterns like "8B", "72b", "0.5B", "1.5B", "4b". The digits must follow
+# a separator, so a MoE's active-parameter label ("A3B" in "Qwen3-30B-A3B") is
+# never read as its total size.
 _SIZE_LABEL_RE = re.compile(r"(?:^|[-_/])(\d+(?:\.\d+)?)[Bb](?:[-_/]|$)")
 
 
@@ -59,6 +61,10 @@ class ModelIdentity:
     param_billions: float  # approximate parameter count in billions
     dtype: str  # recommended dtype from config, e.g. "bfloat16"
     quantization: QuantizationInfo | None = None
+    # Mixture-of-experts, per extract_moe_info(). Recipe matching keeps MoE and
+    # dense checkpoints apart: param_billions counts every expert, so a MoE's
+    # total can land in a dense bucket of the same family (scitix/sieval#307).
+    is_moe: bool = False
 
 
 def _extract_size_from_name(name: str) -> float | None:
@@ -343,12 +349,14 @@ def _identity_from_config(checkpoint: str, config: dict[str, Any]) -> ModelIdent
     param_b = _resolve_param_billions(checkpoint, config)
     dtype = config.get("torch_dtype", "float16")
     quantization = _extract_quantization(config)
+    is_moe, _, _ = extract_moe_info(config)
 
     logger.debug(
-        "Introspected {}: family={}, ~{:.1f}B params, dtype={}",
+        "Introspected {}: family={}, ~{:.1f}B params, moe={}, dtype={}",
         architecture,
         family,
         param_b,
+        is_moe,
         dtype,
     )
 
@@ -358,6 +366,7 @@ def _identity_from_config(checkpoint: str, config: dict[str, Any]) -> ModelIdent
         param_billions=param_b,
         dtype=dtype,
         quantization=quantization,
+        is_moe=is_moe,
     )
 
 

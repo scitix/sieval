@@ -34,6 +34,19 @@ sieval infer start /path/to/Qwen3-8B --detach
 sieval infer start /path/to/Qwen3-8B-Base --model-type gen
 ```
 
+### Recipe matching
+
+With no `recipe` stated, the checkpoint's `config.json` picks one: the
+architecture names the family, a size label in the name (`Qwen3-8B`) or an
+estimate from its dimensions gives the total parameter count, and the recipe
+whose `size_range` holds that count is used. An `A3B`-style label is the active
+count of a MoE and is never read as the size.
+
+A MoE checkpoint matches only recipes declaring `moe: true`, a dense one only
+the others. A MoE's total counts every expert, so it can fall in a dense
+bucket whose memory settings do not fit it. When no recipe of its kind covers
+the size, auto-selection is refused; state `recipe` or `overrides`.
+
 ### Model type and the capability layer
 
 A recipe splits its params into a **hardware** layer (dtype, memory,

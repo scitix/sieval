@@ -358,6 +358,43 @@ class TestAutoResolveNoMatchNoOverrides:
         ):
             await resolve_infer_config(yaml_path)
 
+    @pytest.mark.anyio
+    async def test_moe_in_a_dense_bucket_raises(self, tmp_path: Path) -> None:
+        """A 37B Qwen3-MoE with no size label must not take the dense
+        qwen3-32b recipe (scitix/sieval#307)."""
+        model_dir = tmp_path / "custom-moe"
+        model_dir.mkdir()
+        config = {
+            "architectures": ["Qwen3MoeForCausalLM"],
+            "model_type": "qwen3_moe",
+            "vocab_size": 151936,
+            "hidden_size": 2048,
+            "num_hidden_layers": 48,
+            "num_attention_heads": 32,
+            "num_key_value_heads": 4,
+            "intermediate_size": 6144,
+            "moe_intermediate_size": 768,
+            "num_experts": 160,
+            "torch_dtype": "bfloat16",
+        }
+        (model_dir / "config.json").write_text(json.dumps(config))
+        yaml_path = _write_yaml(
+            tmp_path,
+            {
+                "subject": {
+                    "infer": {"backend": "sglang", "checkpoint": str(model_dir)},
+                },
+            },
+        )
+
+        from typer import BadParameter
+
+        with (
+            patch(_GPU_PATCH, new_callable=AsyncMock, return_value=_MOCK_GPU),
+            pytest.raises(BadParameter, match=r"~37\.\dB MoE params"),
+        ):
+            await resolve_infer_config(yaml_path)
+
 
 # ---------------------------------------------------------------------------
 # Case 5: no recipe + not introspectable + overrides → overrides only

@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- **Recipe auto-selection keeps MoE and dense checkpoints apart (#307).** A recipe declares `moe: true` for MoE checkpoints, and a checkpoint matches only recipes of its own kind. A Qwen3-MoE above 32B total parameters used to get the dense `qwen3-32b` recipe and its memory settings; with no MoE recipe covering its size it is now refused, so state `recipe` or `overrides`. A Qwen3-32B checkpoint without a size label now gets `qwen3-32b` instead of the MoE `qwen3-30b-a3b` recipe. A resumed run whose checkpoint now matches a different recipe, or none, is served differently or refused at launch.
+
 ### Added
 
 - **`report.json` says why samples failed (#305).** The `sieval` block gains `failed_by`: the `failed` samples counted by stage, then recorded `error_reason` (`{"feedback": {"exception::UngradedSample": 3}}`). Counts sum to `failed`; `iteration_limit` / `retry_limit` are under `runner`, and `retry_limit` does not record what the retries failed with (the rollback clears it). Additive: `RESULT_SCHEMA_VERSION` stays 1, no resume reads it, older reports lack the key. See `docs/guide/metrics.md`.

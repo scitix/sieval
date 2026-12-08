@@ -49,6 +49,11 @@ _family: qwen3
 # checkpoint in that range.  If a custom model falls in a gap,
 # match_recipe() returns None — the user must provide explicit infer
 # configuration instead of guessing.
+#
+# `moe: true` marks a MoE recipe. A MoE's size counts every expert, so MoE
+# and dense buckets are matched separately and may overlap: a MoE checkpoint
+# only matches a `moe: true` recipe, a dense one only the others. A 37B
+# Qwen3-MoE therefore gets no recipe rather than the dense qwen3-32b one.
 
 qwen3-0.6b:
   size_range: [0.3, 1]
@@ -416,6 +421,7 @@ qwen3-14b:
       sglang: {}
 
 qwen3-30b-a3b:
+  moe: true
   size_range: [20, 32]
   tested_versions:
     vllm: [">=0.9.0"]
@@ -492,7 +498,9 @@ qwen3-30b-a3b:
       sglang: {}
 
 qwen3-32b:
-  size_range: [32, 40]
+  # From 20B: an unlabeled Qwen3-32B estimates ~30.5B (its head_dim exceeds
+  # hidden_size / num_attention_heads, which the estimate assumes).
+  size_range: [20, 40]
   tested_versions:
     vllm: [">=0.9.0"]
     sglang: [">=0.4.6.post1", "==0.0.0.dev1"]
@@ -638,6 +646,7 @@ qwen3-72b:
       sglang: {}
 
 qwen3-235b-a22b:
+  moe: true
   size_range: [200, 250]
   tested_versions:
     vllm: [">=0.9.0"]

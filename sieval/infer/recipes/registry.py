@@ -3,7 +3,9 @@ Recipe registry: load, match, and resolve infer recipes.
 
 Supports two-level matching:
   1. Family match: model architecture → recipe YAML file (e.g. qwen3 → qwen.yaml)
-  2. Size match: parameter count → size bucket within that file (e.g. ~4B → qwen3-4b)
+  2. Size match: parameter count → size bucket within that file (e.g. ~4B → qwen3-4b),
+     among the recipes of the checkpoint's kind only: a recipe declaring
+     ``moe: true`` serves MoE checkpoints, any other recipe dense ones.
 
 A matched recipe carries two independent param layers, resolved separately and
 merged by the caller (capabilities last):
@@ -112,6 +114,10 @@ class Recipe:
     Fields:
         name: Recipe name (e.g. "qwen3-8b")
         size_range: [min_b, max_b) parameter count range in billions
+        moe: Whether the recipe serves mixture-of-experts checkpoints.
+            ``size_range`` counts every expert, so MoE and dense buckets of
+            one family may overlap; matching only considers the checkpoint's
+            own kind.
         hardware: Per-hardware, per-precision, per-framework perf/memory
             params, e.g. {"H100-80G": {"bf16": {"vllm": {"dtype": ...}}}}
         capabilities: Per-model-type, per-framework behavior params (parsers,
@@ -122,6 +128,7 @@ class Recipe:
 
     name: str = ""
     size_range: tuple[float, float] = (0.0, float("inf"))
+    moe: bool = False
     hardware: dict[str, dict[str, dict[str, dict[str, ParamValue]]]] = field(
         default_factory=dict,
     )
@@ -173,6 +180,13 @@ def _parse_recipe(name: str, raw: dict[str, object]) -> Recipe:
     else:
         size_range = (0.0, float("inf"))
 
+    # moe (optional) — a YAML bool; anything else is a typo, not "dense"
+    raw_moe = raw.get("moe", False)
+    if not isinstance(raw_moe, bool):
+        raise ValueError(
+            f"Recipe {name!r} declares moe: {raw_moe!r}; expected true or false."
+        )
+
     # hardware (optional) — hw_key → prec_key → framework → params
     raw_hardware = raw.get("hardware", {})
     hardware: dict[str, dict[str, dict[str, dict[str, ParamValue]]]] = {}
@@ -217,6 +231,7 @@ def _parse_recipe(name: str, raw: dict[str, object]) -> Recipe:
     return Recipe(
         name=name,
         size_range=size_range,
+        moe=raw_moe,
         hardware=hardware,
         capabilities=capabilities,
         known_issues=known_issues,
@@ -310,21 +325,37 @@ def load_family_recipes(family: str) -> list[Recipe]:
     return recipes
 
 
-def match_recipe(family: str, param_billions: float) -> Recipe | None:
-    """Two-level recipe matching: family → size bucket.
+def match_recipe(family: str, param_billions: float, *, is_moe: bool) -> Recipe | None:
+    """Two-level recipe matching: family → size bucket of the same kind.
 
     Args:
         family: Model family name (e.g. "qwen3")
-        param_billions: Approximate parameter count in billions
+        param_billions: Approximate parameter count in billions, every
+            expert counted for a MoE checkpoint
+        is_moe: Whether the checkpoint is mixture-of-experts. Only recipes
+            whose ``moe`` equals it are candidates: a MoE's total can fall in
+            a dense bucket (a 37B Qwen3-MoE in ``qwen3-32b``), and a dense
+            estimate in a MoE one, and neither recipe's memory settings fit
+            the other kind.
 
     Returns:
         Matching Recipe, or None if no match found.
         Returns None (instead of guessing) when param_billions falls
-        outside all defined size ranges — fail early, fail loudly.
+        outside every size range of its kind — fail early, fail loudly.
     """
-    candidates = load_family_recipes(family)
-    if not candidates:
+    family_recipes = load_family_recipes(family)
+    if not family_recipes:
         logger.warning("No recipes found for family {!r}", family)
+        return None
+    kind = "MoE" if is_moe else "dense"
+    candidates = [r for r in family_recipes if r.moe == is_moe]
+    if not candidates:
+        logger.warning(
+            "No {} recipes in family {!r}. Available: {}",
+            kind,
+            family,
+            ", ".join(r.name for r in family_recipes),
+        )
         return None
 
     # Find the recipe whose size_range contains param_billions
@@ -332,9 +363,10 @@ def match_recipe(family: str, param_billions: float) -> Recipe | None:
         lo, hi = recipe.size_range
         if lo <= param_billions < hi:
             logger.info(
-                "Matched recipe {!r} for {:.1f}B params (range [{:.0f}, {:.0f}))",
+                "Matched recipe {!r} for {:.1f}B {} params (range [{:.0f}, {:.0f}))",
                 recipe.name,
                 param_billions,
+                kind,
                 lo,
                 hi,
             )
@@ -346,9 +378,11 @@ def match_recipe(family: str, param_billions: float) -> Recipe | None:
         f"{r.name} [{r.size_range[0]:.0f}, {r.size_range[1]:.0f})" for r in candidates
     )
     logger.warning(
-        "No size match for {:.1f}B params in family {!r}. Available: {}",
+        "No size match for {:.1f}B {} params in family {!r}. Available {}: {}",
         param_billions,
+        kind,
         family,
+        kind,
         ranges,
     )
     return None

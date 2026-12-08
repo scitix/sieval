@@ -430,7 +430,10 @@ async def _try_auto_resolve_recipe(
         ) from exc
 
     # Introspection succeeded — try recipe matching
-    recipe = match_recipe(identity.family, identity.param_billions)
+    recipe = match_recipe(
+        identity.family, identity.param_billions, is_moe=identity.is_moe
+    )
+    kind = "MoE" if identity.is_moe else "dense"
 
     if recipe is not None:
         # Matched — use shared merge logic
@@ -448,7 +451,7 @@ async def _try_auto_resolve_recipe(
         logger.warning(
             "No 'recipe' specified for model {!r}. "
             "Auto-selected recipe {!r} "
-            "(family={}, ~{:.1f}B params). "
+            "(family={}, ~{:.1f}B {} params). "
             "Available recipes for {}: {}. "
             "To suppress this warning, add "
             "'recipe: {}' to your infer config.",
@@ -456,6 +459,7 @@ async def _try_auto_resolve_recipe(
             recipe.name,
             identity.family,
             identity.param_billions,
+            kind,
             identity.family,
             ", ".join(family_names),
             recipe.name,
@@ -467,12 +471,13 @@ async def _try_auto_resolve_recipe(
     if overrides:
         logger.warning(
             "No recipe matched for model {!r} "
-            "(family={}, ~{:.1f}B params). "
+            "(family={}, ~{:.1f}B {} params). "
             "Proceeding with overrides only. "
             "Available recipes: {}",
             model_name,
             identity.family,
             identity.param_billions,
+            kind,
             ", ".join(all_recipes) or "(none)",
         )
         return dict(overrides)
@@ -481,7 +486,7 @@ async def _try_auto_resolve_recipe(
     raise typer.BadParameter(
         f"No recipe matched for model {model_name!r} "
         f"(family={identity.family!r}, "
-        f"~{identity.param_billions:.1f}B params), "
+        f"~{identity.param_billions:.1f}B {kind} params), "
         f"and no 'overrides' specified. "
         f"Available recipes: "
         f"{', '.join(all_recipes) or '(none)'}"

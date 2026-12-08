@@ -4,18 +4,24 @@ AI-Generated Code - Claude Opus 4.6 (Anthropic)
 """
 
 import io
+import itertools
 import os
+import re
 
 import pytest
 import yaml
 from loguru import logger
 
+from sieval.infer.introspect import _estimate_params_billions, extract_moe_info
 from sieval.infer.recipes import (
     Recipe,
     capability_model_type,
     check_tested_versions,
     list_recipes,
+    load_family_recipes,
     load_recipe,
+    match_recipe,
+    registry,
     resolve_capability_profile,
     resolve_hardware_profile,
 )
@@ -530,7 +536,9 @@ class TestKnownIssuesEmission:
     """Recipe.known_issues surfaces as logger.warning on lookup, not on iteration."""
 
     def test_match_recipe_emits(self, registry_with_issue) -> None:
-        output = _capture_logs(lambda: registry_with_issue.match_recipe("zz-test", 1.5))
+        output = _capture_logs(
+            lambda: registry_with_issue.match_recipe("zz-test", 1.5, is_moe=False)
+        )
         assert _MARKER in output
         assert "known issue" in output.lower()
 
@@ -541,7 +549,7 @@ class TestKnownIssuesEmission:
     def test_match_recipe_miss_does_not_emit(self, registry_with_issue) -> None:
         # 99B is outside [1.0, 2.0) → no match
         reg = registry_with_issue
-        output = _capture_logs(lambda: reg.match_recipe("zz-test", 99.0))
+        output = _capture_logs(lambda: reg.match_recipe("zz-test", 99.0, is_moe=False))
         assert _MARKER not in output
 
     def test_load_family_recipes_does_not_emit(self, registry_with_issue) -> None:
@@ -777,3 +785,139 @@ class TestRecipeFileCache:
         os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns + 10**9))
 
         assert load_recipe("zz-cache-1b").size_range == (3.0, 4.0)
+
+
+# Qwen3-30B-A3B's dimensions; ``num_experts`` is varied below.
+_QWEN3_MOE_CONFIG: dict[str, object] = {
+    "vocab_size": 151936,
+    "hidden_size": 2048,
+    "num_hidden_layers": 48,
+    "num_attention_heads": 32,
+    "num_key_value_heads": 4,
+    "intermediate_size": 6144,
+    "moe_intermediate_size": 768,
+    "num_experts": 128,
+    "decoder_sparse_step": 1,
+    "mlp_only_layers": [],
+}
+
+# Qwen3-32B's: head_dim 128 exceeds hidden_size / num_attention_heads (80),
+# so the estimate reads it as ~30.5B.
+_QWEN3_32B_CONFIG: dict[str, object] = {
+    "vocab_size": 151936,
+    "hidden_size": 5120,
+    "num_hidden_layers": 64,
+    "num_attention_heads": 64,
+    "num_key_value_heads": 8,
+    "head_dim": 128,
+    "intermediate_size": 25600,
+}
+
+
+class TestMatchRecipeKind:
+    """A MoE checkpoint matches MoE recipes only, a dense one dense only
+    (scitix/sieval#307): a MoE's size counts every expert, so the two kinds'
+    totals share one axis without sharing memory needs."""
+
+    def test_moe_above_its_bucket_is_refused_not_matched_dense(self) -> None:
+        """The reported case: a 37.3B Qwen3-MoE got the dense qwen3-32b
+        recipe and its 0.90 mem_fraction_static, then OOMed."""
+        config = {**_QWEN3_MOE_CONFIG, "num_experts": 160}
+        size = _estimate_params_billions(config)
+        assert 37.0 < size < 38.0
+        assert extract_moe_info(config)[0] is True
+
+        assert match_recipe("qwen3", size, is_moe=True) is None
+
+    def test_dense_still_matches_the_dense_bucket(self) -> None:
+        recipe = match_recipe("qwen3", 37.3, is_moe=False)
+        assert recipe is not None
+        assert recipe.name == "qwen3-32b"
+
+    def test_unlabeled_qwen3_32b_matches_dense_not_moe(self) -> None:
+        """The reverse case: its estimate falls in qwen3-30b-a3b's range."""
+        size = _estimate_params_billions(_QWEN3_32B_CONFIG)
+        assert 20.0 <= size < 32.0
+        assert extract_moe_info(_QWEN3_32B_CONFIG)[0] is False
+
+        recipe = match_recipe("qwen3", size, is_moe=False)
+        assert recipe is not None
+        assert recipe.name == "qwen3-32b"
+
+    @pytest.mark.parametrize(
+        ("family", "size", "expected"),
+        [
+            ("qwen3", 30.5, "qwen3-30b-a3b"),
+            ("qwen3", 235.0, "qwen3-235b-a22b"),
+            ("gpt-oss", 20.7, "gpt-oss-20b"),
+            ("gpt-oss", 116.5, "gpt-oss-120b"),
+        ],
+    )
+    def test_moe_matches_its_moe_recipe(
+        self, family: str, size: float, expected: str
+    ) -> None:
+        recipe = match_recipe(family, size, is_moe=True)
+        assert recipe is not None
+        assert recipe.name == expected
+
+    @pytest.mark.parametrize(
+        ("family", "size"),
+        [("gpt-oss", 20.7), ("qwen3", 235.0)],
+    )
+    def test_dense_does_not_match_a_moe_recipe(self, family: str, size: float) -> None:
+        assert match_recipe(family, size, is_moe=False) is None
+
+    def test_family_without_moe_recipes_refuses_moe(self) -> None:
+        """qwen2.5 has a dense 32B bucket and no MoE recipe."""
+        assert match_recipe("qwen2.5", 32.0, is_moe=False) is not None
+        assert match_recipe("qwen2.5", 32.0, is_moe=True) is None
+
+    def test_miss_names_the_kind(self) -> None:
+        output = _capture_logs(lambda: match_recipe("qwen3", 37.3, is_moe=True))
+        assert "No size match for 37.3B MoE params" in output
+
+    def test_moe_must_be_a_bool(self) -> None:
+        """A quoted or misspelt value must not silently read as dense."""
+        with pytest.raises(ValueError, match="moe"):
+            _parse_recipe("test-30b-a3b", {"moe": "true"})
+
+    def test_moe_defaults_to_dense(self) -> None:
+        assert _parse_recipe("test-8b", {}).moe is False
+        assert _parse_recipe("test-30b-a3b", {"moe": True}).moe is True
+
+
+class TestShippedRecipeKinds:
+    """Sweeps over every shipped recipe file."""
+
+    @staticmethod
+    def _families() -> dict[str, list[Recipe]]:
+        families: dict[str, list[Recipe]] = {}
+        for path in sorted(registry._RECIPE_DIR.glob("*.yaml")):
+            family = yaml.safe_load(path.read_text()).get("_family")
+            families[family] = load_family_recipes(family)
+        return families
+
+    def test_same_kind_buckets_do_not_overlap(self) -> None:
+        """Only MoE and dense buckets may overlap; within a kind, two
+        overlapping ranges would make the match depend on file order."""
+        for family, recipes in self._families().items():
+            for moe in (False, True):
+                ranges = sorted(r.size_range for r in recipes if r.moe == moe)
+                for (_, hi), (lo, _) in itertools.pairwise(ranges):
+                    assert hi <= lo, f"{family} moe={moe}: {ranges}"
+
+    def test_active_size_label_means_moe(self) -> None:
+        """A name with an active-parameter label (``-a3b``) serves MoE."""
+        for recipes in self._families().values():
+            for recipe in recipes:
+                if re.search(r"-a\d+(?:\.\d+)?b$", recipe.name):
+                    assert recipe.moe, recipe.name
+
+    def test_moe_recipes(self) -> None:
+        moe = {r.name for rs in self._families().values() for r in rs if r.moe}
+        assert moe == {
+            "qwen3-30b-a3b",
+            "qwen3-235b-a22b",
+            "gpt-oss-20b",
+            "gpt-oss-120b",
+        }

@@ -394,7 +394,9 @@ async def auto_resolve_plan(
     )
 
     # 3. Match recipe → resolve hardware + capability layers → recipe_params
-    recipe = match_recipe(identity.family, identity.param_billions)
+    recipe = match_recipe(
+        identity.family, identity.param_billions, is_moe=identity.is_moe
+    )
     recipe_params: dict[str, ParamValue] | None = None
     if recipe is not None:
         prec_key = precision_key(identity)

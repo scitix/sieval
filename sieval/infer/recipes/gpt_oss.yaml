@@ -35,6 +35,7 @@
 _family: gpt-oss
 
 gpt-oss-20b:
+  moe: true
   size_range: [15, 30]
   tested_versions:
     vllm: [">=0.17.0"]
@@ -80,6 +81,7 @@ gpt-oss-20b:
       sglang: {}
 
 gpt-oss-120b:
+  moe: true
   size_range: [100, 150]
   tested_versions:
     vllm: [">=0.17.0"]
