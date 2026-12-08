@@ -14,6 +14,7 @@ import httpx
 import openai
 import orjson
 import pytest
+from loguru import logger
 
 from sieval import __version__
 from sieval.core.datasets.meta import (
@@ -2061,6 +2062,48 @@ class TestRunnerInternalBranches:
         assert new_ctx.error_action == TaskAction.PREPROCESS
         assert new_ctx.error_reason == "exception::RuntimeError"
         assert new_ctx.error_msg == "boom"
+
+    @pytest.mark.anyio
+    async def test_the_failure_line_names_the_recorded_reason(
+        self, tmp_path, monkeypatch
+    ):
+        """#304: a reader with only the log can tell one failure from another.
+
+        The line names the reason and the first line of the message the shard
+        records; the traceback follows on its own lines.
+        """
+        dataset = MockDataset([{"question": "q", "answer": "a"}])
+        model = MockChatModel(answers={"q": "a"})
+        task = MockTask(dataset=dataset, model=model, name="internal_stage_log")
+        runner = TaskRunner(task, make_config(tmp_path))
+        ctx = task.make_context(0, {"question": "q", "answer": "a"})
+
+        async def _feedback(_post, _ctx):
+            raise RuntimeError("judge reply did not parse\nraw: <garbage>")
+
+        monkeypatch.setattr(task, "feedback", _feedback)
+
+        records: list[str] = []
+        sink_id = logger.add(
+            records.append, format="{message}\n{exception}", level="ERROR"
+        )
+        try:
+            send, recv = anyio.create_memory_object_stream[TaskContext](1)
+            async with send, recv:
+                await runner._execute_stage_logic(ctx, send, TaskAction.FEEDBACK)
+                new_ctx = await recv.receive()
+        finally:
+            logger.remove(sink_id)
+
+        assert new_ctx.error_msg == "judge reply did not parse\nraw: <garbage>"
+        [line] = records
+        first, _, rest = line.partition("\n")
+        assert first == (
+            f"Stage {TaskAction.FEEDBACK} failed for 0: "
+            "exception::RuntimeError: judge reply did not parse"
+        )
+        assert "Traceback (most recent call last)" in rest
+        assert "RuntimeError: judge reply did not parse" in rest
 
     @pytest.mark.anyio
     async def test_a_non_retriable_error_records_the_reason_the_loader_honours(

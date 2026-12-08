@@ -38,10 +38,16 @@ _USER_FORMAT = "{message}"
 
 
 def _format(record: "Record") -> str:
-    """Format by level: USER → plain message, others → loguru default."""
+    """Format by level: USER → plain message, others → loguru default.
+
+    A callable format must name ``{exception}`` itself; loguru appends the
+    traceback only to a string format. It renders empty unless the caller
+    passed ``opt(exception=...)``, so a USER line stays plain unless its
+    caller asked for the traceback.
+    """
     if record["level"].name == "USER":
-        return _USER_FORMAT + "\n"
-    return _LOGURU_FORMAT + "\n"
+        return _USER_FORMAT + "\n{exception}"
+    return _LOGURU_FORMAT + "\n{exception}"
 
 
 def _make_tty_sink(stderr: TextIO) -> Callable[["Message"], None]:
