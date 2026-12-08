@@ -2149,6 +2149,57 @@ class TestRunDryRun:
         assert len(binding_plans) == 1
         assert next(iter(binding_plans.values()))["dialect_id"] == "openai_responses"
 
+    @pytest.mark.parametrize(
+        ("dataset", "task", "expected"),
+        [
+            (
+                "sieval.datasets.hellaswag.HellaSwagDataset",
+                "sieval.tasks.hellaswag_kshot_ppl.HellaSwagFewShotPPLTask",
+                "sglang_native",
+            ),
+            (
+                "sieval.datasets.gsm8k.GSM8KDataset",
+                "sieval.tasks.gsm8k_kshot_base_gen.GSM8KFewShotBaseGenTask",
+                "openai_completions",
+            ),
+        ],
+        ids=["input-scoring", "generation"],
+    )
+    def test_external_sglang_endpoint_records_its_default_dialect(
+        self, tmp_path, dataset, task, expected
+    ):
+        """An endpoint's engine assertion selects the dialect, and the dry-run
+        records the one each model resolved to (#306)."""
+        from sieval.cli.validation import run_dry_run
+
+        config = tmp_path / "sglang-endpoint.yaml"
+        config.write_text(
+            "models:\n"
+            "  m:\n"
+            "    name: org/model\n"
+            "    type: gen\n"
+            "    engine: sglang\n"
+            "    api_base: https://sglang.example/v1\n"
+            "datasets:\n"
+            "  d:\n"
+            f"    class: {dataset}\n"
+            "tasks:\n"
+            "  t:\n"
+            f"    class: {task}\n"
+            "    dataset: d\n"
+            "    model: m\n",
+            encoding="utf-8",
+        )
+
+        dry_run = run_dry_run(config)
+        checks = {check["name"]: check for check in dry_run["checks"]}
+
+        assert checks["capability_reconcile"]["ok"] is True, checks[
+            "capability_reconcile"
+        ]
+        binding_plans = checks["capability_reconcile"]["plan"]["binding_plans"]
+        assert binding_plans["model:m"]["dialect_id"] == expected
+
     def test_active_anthropic_dialect_reconciles_to_its_runtime_plan(self, tmp_path):
         """Dry-run carries native Messages through schema and reconciliation."""
         from sieval.cli.validation import run_dry_run

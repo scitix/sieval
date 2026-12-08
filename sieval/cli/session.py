@@ -2220,6 +2220,7 @@ class EvalSession:
             model_type,
             self._merged_model_value(chain, "engine"),
             dialect_declared=dialect_declared,
+            launched=self._launches_root(chain[0][0]),
             input_scoring=requirements.input_scoring,
         )
         if dialect_declared and (
@@ -2237,6 +2238,15 @@ class EvalSession:
                 model_type, self._root_engine_id(chain), requirements
             )
         return dataclasses.replace(binding, dialect_id=dialect_id)
+
+    def _launches_root(self, root_name: str) -> bool:
+        """Whether this run serves *root_name* itself: it has an ``infer``
+        plan or a deployment, rather than an external endpoint."""
+        return (
+            root_name in (self._infer_plans or {})
+            or root_name in self._realized_deployments
+            or root_name in self._legacy_endpoint_map
+        )
 
     def _root_engine_id(
         self, chain: tuple[tuple[str, dict[str, Any]], ...]
