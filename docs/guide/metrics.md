@@ -43,9 +43,11 @@ a value in band (`hle_0shot_gen`'s `calibration_error`). Consumers that read
 
 `sieval` holds the runner's counts: `total`, `final`, `failed`,
 `anomalies` (final samples an anomaly rule flagged, matching `anomalies.json`)
-and `context_overflow` (samples whose prompt the model under test refused as
-longer than its context window, below). A resume reuses `report.json` only
-when `final == total` and `failed == 0`.
+`context_overflow` (samples whose prompt the model under test refused as
+longer than its context window, below) and `budget_clamped` (samples a request
+of which the served window sent with less than the task's declared ceiling,
+under **Output budget**). A resume reuses `report.json` only when
+`final == total` and `failed == 0`.
 
 **Context overflow.** A prompt longer than the subject model's context window
 is refused by the server, deterministically for that model: no retry or resume
@@ -66,6 +68,39 @@ errors and 5xx still fail. A task that already catches a refusal itself, such
 as Multi-IF's walk ending at the turn that no longer fits, keeps doing so. A
 task that measures its own prompt calls `model.context_overflow_output(...)`
 to record the overflow without sending it.
+
+**Output budget.** A task whose `max_tokens` ceiling lives in its own `args`
+declares it by overriding the classmethod `output_budget_for(context)` to
+return `OutputBudget(max_tokens=..., reserve=...)`
+(`sieval.core.models.budget`). Each request of the model under test then asks
+for up to the ceiling, never more than the served window leaves after the
+prompt and the reserve: `min(max_tokens, window - prompt_tokens - reserve)`.
+The window is the one the model is served at (its serving plan's, or an
+endpoint's `context_limit`), never the task's. The prompt is counted by the
+engine's `/tokenize`, so an engine that can count (SGLang 0.5.17 and later,
+vLLM; an endpoint states it with `engine`) is required; without a count the
+request carries its ceiling unsized. Every sized output records `budget`
+(`max_tokens`, `sent`, `prompt_tokens`, `window`, `reserve`) on its model
+call:
+
+- A request the window cut below the ceiling counts the sample in
+  `sieval.budget_clamped`; one that also stopped at that smaller budget
+  (`length`) is flagged by the `budget_truncated` anomaly rule, since the
+  window, not the model, ended it.
+- A prompt that with the reserve leaves no room is `context_overflow`, decided
+  from the count and never sent.
+- A refusal of a request whose prompt fit fails the sample as
+  `budget_overflow`, which a resume retries: the plan, not the model, caused
+  it. Without a count, a refusal that names the requested completion (SGLang's
+  "Requested token count exceeds", vLLM's "in the completion") is read the
+  same way.
+
+The budget is in the inference identity and in `request_key`, so declaring or
+changing one refuses a resume at `inference`. A task that declares none is
+unchanged. Before the run, the fit check refuses a task whose `OutputBudget.window`
+(a window it assumed) exceeds the served one, and accepts a ceiling at or above
+the window when the engine can count; the dry-run reports each declared
+budget with its served window and the `largest` budget a request can get.
 
 When a refusal escapes a task's `infer`, the runner calls `infer` again for
 that sample with refusals converted. The model calls the first pass made are

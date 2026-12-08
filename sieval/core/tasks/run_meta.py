@@ -89,6 +89,7 @@ from typing import Any, Literal, NotRequired, TypedDict, cast
 from loguru import logger
 
 from sieval.core.models import REQUEST_ENVELOPE_HTTP, REQUEST_ENVELOPE_KEY, Model
+from sieval.core.models.budget import OutputBudget
 from sieval.core.models.subject import EvalSubject, ServingFingerprint, subject_call_key
 from sieval.core.types import JSONValue
 from sieval.core.utils.canonical import canonical_json
@@ -584,6 +585,25 @@ def request_digest(
 def model_request_args(model: EvalSubject) -> JSONValue:
     """A subject's resolved request identity, without its name or endpoint."""
     return model.request_args()
+
+
+#: Key of a task's declared output budget among its inference arguments.
+OUTPUT_BUDGET_KEY = "output_budget"
+
+
+def with_output_budget(
+    task_args: Mapping[str, JSONValue], budget: OutputBudget | None
+) -> dict[str, JSONValue]:
+    """*task_args* with the task's declared output budget, when it declares one.
+
+    Absent otherwise, so a task that declares none keeps its digests. It is
+    what the task asks the model, so both the ``inference`` digest and
+    :func:`request_key` see it.
+    """
+    args = dict(task_args)
+    if budget is not None:
+        args[OUTPUT_BUDGET_KEY] = budget.to_json()
+    return args
 
 
 def request_key(*, model: EvalSubject, task_args: Mapping[str, JSONValue]) -> str:

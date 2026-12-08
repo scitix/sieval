@@ -12,6 +12,7 @@ import xxhash
 from loguru import logger
 
 from sieval.core.models import ModelOutput
+from sieval.core.models.budget import is_clamped
 from sieval.core.models.overflow import CONTEXT_OVERFLOW
 from sieval.core.tasks.context import TaskContext, TaskStage, TaskStageOutput
 from sieval.core.tasks.records import is_prediction_record
@@ -357,6 +358,49 @@ def detect_truncated_output(ctx: TaskContext) -> set[int]:
             if is_truncated_finish_reason(reason, source):
                 truncated.add(index)
     return truncated
+
+
+#: Finish reasons of a rollout its token budget stopped: OpenAI-compatible
+#: servers' and Anthropic's.
+_BUDGET_STOPS = frozenset({"length", "max_tokens"})
+
+
+def clamped_outputs(ctx: TaskContext) -> list[ModelOutput]:
+    """The outputs of *ctx*'s ``infer`` whose budget the served window cut
+    below the task's ceiling (:mod:`sieval.core.models.budget`)."""
+    if ctx.infer_result is None:
+        return []
+    return [
+        output
+        for output in _model_outputs(_unwrap_result(ctx.infer_result))
+        if is_clamped(output.budget)
+    ]
+
+
+@sieval_detection_rule(
+    description=(
+        "The served window cut the output budget below the task's ceiling, "
+        "and the output stopped at that budget"
+    ),
+    category="correctness",
+    rationale=(
+        "The task asks for up to its max_tokens, but a request is never sent "
+        "more than the served context window leaves after the prompt. Where "
+        "the answer then stopped at the smaller budget, the window, not the "
+        "model, cut it short: a model served at a longer window would have "
+        "been asked for more. Counted per task as `budget_clamped` in "
+        "report.json whether or not the answer stopped there."
+    ),
+    applies_to=["gen"],
+    tags=["context_length", "length_limit", "budget"],
+)
+def detect_budget_truncated(ctx: TaskContext) -> set[int]:
+    return {
+        index
+        for output in clamped_outputs(ctx)
+        for index, reason in enumerate(output.finish_reasons or ())
+        if reason in _BUDGET_STOPS
+    }
 
 
 def _overflowed_rollouts(ctx: TaskContext) -> set[int]:

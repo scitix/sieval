@@ -38,8 +38,10 @@ from sieval.cli.resolution import (
 )
 from sieval.cli.serving import (
     SessionServing,
+    endpoint_windows,
     parse_model_context,
     prompt_room_warnings,
+    task_budgets,
 )
 from sieval.cli.session import EvalSession, RootConfigDict
 from sieval.core.models import check_extra
@@ -67,6 +69,7 @@ from sieval.core.tasks.run_meta import (
     PARSER_PARAMS,
     STATED_SERVING_KEYS,
 )
+from sieval.core.types import JSONValue
 
 # Known top-level keys from RootConfigDict
 _ROOT_KEYS: set[str] = set(RootConfigDict.__annotations__)
@@ -895,6 +898,9 @@ class DryRunCheck(TypedDict):
     detail: NotRequired[str]
     warnings: NotRequired[list[str]]
     plan: NotRequired[dict[str, Any]]
+    #: Each declared output budget an endpoint serves, by task
+    #: (:func:`~sieval.cli.serving.task_budgets`).
+    budgets: NotRequired[dict[str, dict[str, JSONValue]]]
 
 
 class DryRunResult(TypedDict):
@@ -1115,6 +1121,16 @@ def _capability_reconcile_check(
     )
     if warnings:
         check["warnings"] = warnings
+    budgets = task_budgets(
+        session.config,
+        endpoint_windows(
+            session.config,
+            infer_plans,
+            serving.tasks if serving is not None else None,
+        ),
+    )
+    if budgets:
+        check["budgets"] = budgets
     return [check, _dependencies_check(session)]
 
 

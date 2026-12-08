@@ -19,6 +19,7 @@ from sieval.core.datasets import (
     repeat_index_of,
 )
 from sieval.core.models import EvalSubject, Model
+from sieval.core.models.budget import OutputBudget
 from sieval.core.models.requirements import (
     RequirementContext,
     TaskModelRequirement,
@@ -209,6 +210,24 @@ class Task[
         """
 
         return cls.python_requires
+
+    @classmethod
+    def output_budget_for(cls, context: RequirementContext) -> OutputBudget | None:
+        """The output budget this configured task asks its model with, if any.
+
+        Return an :class:`~sieval.core.models.budget.OutputBudget` when the
+        task sends a ``max_tokens`` ceiling it keeps in its own arguments
+        (*context*'s ``task_args``) rather than in ``infer_args``. SiEval then
+        sizes each request of the model under test to
+        ``min(ceiling, served window - prompt tokens - reserve)``, records every
+        request the window cut, fails a refusal of a prompt that fit as
+        ``budget_overflow``, and checks the ceiling against the served window
+        before the run. The budget is part of the inference identity and of
+        ``request_key``. The task keeps sending its ceiling; it no longer sizes
+        against a window of its own. Defaults to ``None``: nothing is sized.
+        """
+
+        return None
 
     @classmethod
     def _bind_model_requirements(
