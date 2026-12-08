@@ -16,26 +16,14 @@ from sieval.core.models import (
     ModelCallMeta,
     ModelOutput,
 )
+from sieval.core.models.ir import (
+    FILTERED_FINISH_REASONS,
+    GOOGLE_POLICY_FINISH_REASONS,
+)
 from sieval.core.tasks.consts import TaskStage
 from sieval.core.tasks.context import TaskStageMeta
 from sieval.core.types import JSONValue
 
-#: Google candidate policy stops. ``promptFeedback.blockReason`` can use the
-#: same spellings, so these count only with a candidate source.
-_GOOGLE_POLICY_FINISH_REASONS = frozenset(
-    {
-        "SAFETY",
-        "RECITATION",
-        "LANGUAGE",
-        "BLOCKLIST",
-        "PROHIBITED_CONTENT",
-        "SPII",
-        "IMAGE_SAFETY",
-        "IMAGE_PROHIBITED_CONTENT",
-        "IMAGE_RECITATION",
-        "ESCALATION",
-    }
-)
 #: Finish reasons for output interrupted by a limit, filter, or refusal. Every
 #: provider spelling is listed because the IR does not normalize them. Shared by
 #: the anomaly rule and the report key so the two cannot drift. ``incomplete`` is
@@ -50,11 +38,10 @@ _TRUNCATION_FINISH_REASONS = (
             "MAX_TOKENS",
             "CONTINUATION",
             "incomplete",
-            "content_filter",
-            "refusal",
         }
     )
-    | _GOOGLE_POLICY_FINISH_REASONS
+    | FILTERED_FINISH_REASONS
+    | GOOGLE_POLICY_FINISH_REASONS
 )
 
 
@@ -68,7 +55,7 @@ def is_truncated_finish_reason(reason: str, source: str | None = None) -> bool:
     if source == FINISH_SOURCE_PROMPT_BLOCK:
         return False
     return reason in _TRUNCATION_FINISH_REASONS and (
-        reason not in _GOOGLE_POLICY_FINISH_REASONS or source == FINISH_SOURCE_CANDIDATE
+        reason not in GOOGLE_POLICY_FINISH_REASONS or source == FINISH_SOURCE_CANDIDATE
     )
 
 

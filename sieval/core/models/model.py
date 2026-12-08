@@ -771,6 +771,7 @@ class Model:
                 response = await self._dialect.execute(prepared)
             if call is not None:
                 call.usage = response.usage
+                call.mark_content_filtered(response)
         self._dialect.output_contract.validate(
             self._runtime_plan,
             projected,

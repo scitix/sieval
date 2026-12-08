@@ -546,6 +546,43 @@ _CHOICE_PROVENANCE = {"response_role": "provenance", "choice_indexed": True}
 FINISH_SOURCE_CANDIDATE = "candidate.finishReason"
 FINISH_SOURCE_PROMPT_BLOCK = "promptFeedback.blockReason"
 
+#: Google candidate policy stops. ``promptFeedback.blockReason`` can use the
+#: same spellings, so these count only with a candidate source.
+GOOGLE_POLICY_FINISH_REASONS = frozenset(
+    {
+        "SAFETY",
+        "RECITATION",
+        "LANGUAGE",
+        "BLOCKLIST",
+        "PROHIBITED_CONTENT",
+        "SPII",
+        "IMAGE_SAFETY",
+        "IMAGE_PROHIBITED_CONTENT",
+        "IMAGE_RECITATION",
+        "ESCALATION",
+    }
+)
+
+#: Finish reasons of output a provider's filter withheld: OpenAI-shaped
+#: ``content_filter`` (Chat, Completions, Responses' incomplete reason) and
+#: Anthropic's ``refusal``. Google's spellings are in
+#: :data:`GOOGLE_POLICY_FINISH_REASONS`.
+FILTERED_FINISH_REASONS = frozenset({"content_filter", "refusal"})
+
+
+def is_filtered_finish_reason(reason: str, source: str | None = None) -> bool:
+    """Whether a provider's filter withheld the choice ``reason`` ends.
+
+    A Google prompt block withholds every choice, whatever its reason; a Google
+    policy stop counts only from a candidate, as in
+    :func:`sieval.core.utils.meta.is_truncated_finish_reason`.
+    """
+    if source == FINISH_SOURCE_PROMPT_BLOCK:
+        return True
+    if reason in GOOGLE_POLICY_FINISH_REASONS:
+        return source == FINISH_SOURCE_CANDIDATE
+    return reason in FILTERED_FINISH_REASONS
+
 
 @sieval_record
 @dataclass(frozen=True)

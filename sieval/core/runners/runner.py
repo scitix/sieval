@@ -177,11 +177,16 @@ class SievalCounts(TypedDict):
     context window: final ones, scored as an empty answer and also counted in
     ``anomalies``, and failed ones of a task that declares ``context_overflow =
     "fail"``. A fast resume needs ``total == final`` and ``failed == 0``.
+
+    ``failed_by`` breaks ``failed`` down by the stage a sample failed in, then
+    its recorded ``error_reason``; the counts sum to ``failed``. See
+    :func:`_failed_by`.
     """
 
     total: int
     final: int
     failed: int
+    failed_by: dict[str, dict[str, int]]
     anomalies: int
     context_overflow: int
 
@@ -212,6 +217,30 @@ def _overflowed(ctx: TaskContext) -> bool:
     return bool(detect_context_overflow(ctx))
 
 
+#: ``failed_by`` key of a sample the runner failed outside any stage, at
+#: ``iteration_limit`` or ``retry_limit``.
+FAILED_BY_RUNNER = "runner"
+
+#: ``failed_by`` reason of a failed sample recorded without one.
+FAILED_BY_UNKNOWN = "unknown"
+
+
+def _failed_by(fails: list[TaskContext]) -> dict[str, dict[str, int]]:
+    """``{stage: {error_reason: count}}`` over *fails*, sorted.
+
+    The stage is the ``error_action`` the sample failed in; a sample with none
+    is under :data:`FAILED_BY_RUNNER`. Reasons are the recorded vocabulary, so
+    no free text from ``error_msg`` gets in.
+    """
+    found: dict[str, dict[str, int]] = defaultdict(lambda: defaultdict(int))
+    for ctx in fails:
+        stage = ctx.error_action.value if ctx.error_action else FAILED_BY_RUNNER
+        found[stage][ctx.error_reason or FAILED_BY_UNKNOWN] += 1
+    return {
+        stage: dict(sorted(reasons.items())) for stage, reasons in sorted(found.items())
+    }
+
+
 def _counts(
     total: int,
     finals: list[TaskContext],
@@ -223,6 +252,7 @@ def _counts(
         "total": total,
         "final": len(finals),
         "failed": len(fails),
+        "failed_by": _failed_by(fails),
         "anomalies": sum(
             1 for sid, its in anomalies.items() if sid in final_ids and its
         ),

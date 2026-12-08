@@ -368,7 +368,7 @@ legacy shape adapter for an already-bound model and never changes its dialect.
 
 Built-in anomaly detection runs automatically after each task and saves per-sample detail to `anomalies.json`; the count is in `report.json`'s `sieval` block. Rules are filtered by task tags — custom rules can be added via `@sieval_detection_rule` (see `sieval/core/tasks/anomaly.py`).
 
-`context_overflow` flags a rollout whose prompt the model under test refused as longer than its context window; the sample is scored as an empty answer instead of failing. See [metrics](metrics.md) for the rule, the `sieval.context_overflow` count and how a task opts back into a failure. In `requests.jsonl` the refused attempt keeps its HTTP status and its outcome is `context_overflow` rather than the status (`400`, `413`).
+`context_overflow` flags a rollout whose prompt the model under test refused as longer than its context window; the sample is scored as an empty answer instead of failing. See [metrics](metrics.md) for the rule, the `sieval.context_overflow` count and how a task opts back into a failure. In `requests.jsonl` the refused attempt keeps its HTTP status and its outcome is `context_overflow` rather than the status (`400`, `413`). Likewise a 2xx reply whose every choice the provider's filter withheld (finish reason `content_filter`, Anthropic's `refusal`, a Gemini policy stop such as `SAFETY`, or a blocked prompt) is counted under outcome `content_filtered`, not `2xx`; it keeps its status and usage.
 
 ## Sharded Persistence
 
