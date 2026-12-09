@@ -15,7 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 ### Fixed
 
 - **Typer is capped below 0.26 (#303).** Typer 0.26 vendors Click, and the CLI still relies on external Click types: a bare `--resume` was refused and a failed `eval --dry-run -o json` wrote two JSON documents. Installs outside the PDM lock now resolve a compatible Typer.
-- **A failure's traceback reaches the log again (#304).** The log sink dropped every exception logged with a traceback, so a failed sample's line said only `Stage feedback failed for 8`. The traceback now follows the line, and the line names the reason and the first line of the message the shard records (`Stage feedback failed for 8: exception::UngradedSample: …`). The same fix restores the tracebacks of `Task '…' failed` and the loader's hydration errors.
+- **A failure's traceback reaches the log again (#304).** The log sink dropped every exception logged with a traceback, so a failed sample's line said only `Stage feedback failed for 8`. The traceback now follows the line, and the line names the reason and the first line of the message the shard records (`Stage feedback failed for 8: exception::UngradedSample: …`). The traceback renders no frame locals, so a log that travels does not carry sample data. The same fix restores the tracebacks of `Task '…' failed` and the loader's hydration errors.
 
 ## [0.17.0] - 2026-11-14
 

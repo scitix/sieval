@@ -54,6 +54,7 @@ from sieval.core.tasks.meta import (
 from sieval.core.tasks.requests import TaskRequestLog
 from sieval.core.tasks.run_meta import RESULT_SCHEMA_VERSION
 from sieval.core.tasks.task import Task
+from sieval.core.utils import logging as logging_mod
 from tests.conftest import (
     MockAlwaysFailModel,
     MockChatModel,
@@ -2067,11 +2068,7 @@ class TestRunnerInternalBranches:
     async def test_the_failure_line_names_the_recorded_reason(
         self, tmp_path, monkeypatch
     ):
-        """#304: a reader with only the log can tell one failure from another.
-
-        The line names the reason and the first line of the message the shard
-        records; the traceback follows on its own lines.
-        """
+        """#304: the line names the reason; the traceback follows it."""
         dataset = MockDataset([{"question": "q", "answer": "a"}])
         model = MockChatModel(answers={"q": "a"})
         task = MockTask(dataset=dataset, model=model, name="internal_stage_log")
@@ -2084,9 +2081,8 @@ class TestRunnerInternalBranches:
         monkeypatch.setattr(task, "feedback", _feedback)
 
         records: list[str] = []
-        sink_id = logger.add(
-            records.append, format="{message}\n{exception}", level="ERROR"
-        )
+        # The production format, so a regression in `_format` fails here too.
+        sink_id = logger.add(records.append, format=logging_mod._format, level="ERROR")
         try:
             send, recv = anyio.create_memory_object_stream[TaskContext](1)
             async with send, recv:
@@ -2098,7 +2094,7 @@ class TestRunnerInternalBranches:
         assert new_ctx.error_msg == "judge reply did not parse\nraw: <garbage>"
         [line] = records
         first, _, rest = line.partition("\n")
-        assert first == (
+        assert first.endswith(
             f"Stage {TaskAction.FEEDBACK} failed for 0: "
             "exception::RuntimeError: judge reply did not parse"
         )

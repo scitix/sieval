@@ -157,9 +157,7 @@ class TestFormatFunction:
 
 
 class TestExceptionReachesTheLog:
-    """#304: a callable format drops the traceback unless it names
-    ``{exception}``. These go through the sink ``configure_logging`` installs.
-    """
+    """#304: the sink ``configure_logging`` installs, end to end."""
 
     @pytest.fixture
     def stderr(self, monkeypatch):
@@ -176,6 +174,7 @@ class TestExceptionReachesTheLog:
         finally:
             assert logging_mod._sink_id is not None
             logger.remove(logging_mod._sink_id)
+            logging_mod._sink_id = None  # the removed id must not reach the next setup
 
     def test_error_with_exception_prints_the_traceback(self, stderr):
         try:
@@ -187,6 +186,26 @@ class TestExceptionReachesTheLog:
         assert "Stage feedback failed for 8" in out
         assert "Traceback (most recent call last)" in out
         assert "_Boom: judge reply did not parse" in out
+
+    def test_the_traceback_renders_no_frame_locals(self, stderr):
+        """Sink-level ``diagnose=False``: a frame's locals carry sample data."""
+        sentinel = "PROMPT-IN-FRAME-LOCALS"
+        record = {"question": sentinel}
+
+        def _grade(_record):
+            raise _Boom("judge reply did not parse")
+
+        def _stage(_record):
+            _grade(_record)
+
+        try:
+            _stage(record)
+        except _Boom:
+            logger.opt(exception=True).error("Stage feedback failed for 8")
+
+        out = stderr.getvalue()
+        assert "Traceback (most recent call last)" in out
+        assert sentinel not in out
 
     def test_a_line_without_exception_is_one_line(self, stderr):
         logger.info("plain")

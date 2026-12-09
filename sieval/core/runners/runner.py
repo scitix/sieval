@@ -1805,12 +1805,13 @@ class TaskRunner:
             message = _failure_message(e)
             # The loss itself is reported once, by the CLI. This line names the
             # recorded reason, so the log alone tells one failure from another.
+            first_line = message.partition("\n")[0]
             logger.opt(exception=not isinstance(e, EngineDiedError)).error(
-                "Stage {} failed for {}: {}: {}",
+                "Stage {} failed for {}: {}{}",
                 action,
                 ctx.sample_id,
                 reason,
-                message.partition("\n")[0],
+                f": {first_line}" if first_line else "",
             )
             new_ctx = ctx.to_failed(action, reason, message)
 
