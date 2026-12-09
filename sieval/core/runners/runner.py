@@ -3009,6 +3009,7 @@ class TaskRunner:
                     self._checkpoint_numerics,
                 ),
                 parsers=served_parsers(self._inference_recipe, self._stated_serving),
+                applied=self._task.applied_request_args(),
             )
         except (TypeError, ValueError, AttributeError) as exc:
             logger.warning("Inference identity unavailable: {}", exc)
@@ -3019,7 +3020,9 @@ class TaskRunner:
         when the model's arguments cannot be read."""
         try:
             return request_key(
-                model=self._subject, task_args=self._task.inference_args()
+                model=self._subject,
+                task_args=self._task.inference_args(),
+                applied=self._task.applied_request_args(),
             )
         except (TypeError, ValueError, AttributeError) as exc:
             logger.warning("Request key unavailable: {}", exc)

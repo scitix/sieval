@@ -734,6 +734,14 @@ class _JudgedArgsTask(_ConcreteTask):
         self._opaque = opaque
 
 
+class _BudgetArgsTask(_JudgedArgsTask):
+    """Applies a ``max_tokens`` from its own args, as a plugin task does."""
+
+    def __init__(self, dataset, model, max_tokens: object = None):
+        super().__init__(dataset, model)
+        self._max_tokens = max_tokens
+
+
 class TestIdentityHooks:
     def _task(self, **kwargs) -> _JudgedArgsTask:
         return _JudgedArgsTask(_SimpleDataset(), _MockChatModel(), **kwargs)
@@ -780,3 +788,16 @@ class TestIdentityHooks:
         task = _ConcreteTask(_SimpleDataset(), _MockChatModel())
         assert task.grader_args() == {}
         assert task.inference_args() == {}
+        assert task.applied_request_args() == {}
+
+    def test_applied_request_args_read_a_max_tokens_held_by_the_task(self):
+        """#309: a ceiling the task applies itself, from its own args."""
+        task = _BudgetArgsTask(_SimpleDataset(), _MockChatModel(), max_tokens=32768)
+        assert task.applied_request_args() == {"max_tokens": 32768}
+        # Not an inference argument: resume does not compare it.
+        assert "max_tokens" not in task.inference_args()
+
+    @pytest.mark.parametrize("value", [None, True, "32768", 1.5])
+    def test_applied_request_args_skip_what_is_not_a_count(self, value):
+        task = _BudgetArgsTask(_SimpleDataset(), _MockChatModel(), max_tokens=value)
+        assert task.applied_request_args() == {}
