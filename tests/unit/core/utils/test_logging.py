@@ -5,10 +5,12 @@ AI-Generated Code - Claude Opus 4.6 (Anthropic)
 
 import sys
 import types
+from contextlib import suppress
 from io import StringIO
 from unittest.mock import MagicMock, patch
 
 import pytest
+from loguru import logger
 
 from sieval.core.utils import logging as logging_mod
 from sieval.core.utils.logging import log_user
@@ -141,7 +143,7 @@ class TestFormatFunction:
     def test_user_level_plain_message(self):
         record = {"level": types.SimpleNamespace(name="USER")}
         result = logging_mod._format(record)  # type: ignore[arg-type]  # simplified record for test
-        assert result == "{message}\n"
+        assert result == "{message}\n{exception}"
         assert "<level>" not in result
 
     def test_standard_level_uses_loguru_default_format(self):
@@ -151,6 +153,72 @@ class TestFormatFunction:
         assert "<level>{level:" in result
         assert "<level>{message}</level>" in result
         assert "<cyan>{name}</cyan>" in result
+        assert result.endswith("\n{exception}")
+
+
+class TestExceptionReachesTheLog:
+    """#304: the sink ``configure_logging`` installs, end to end."""
+
+    @pytest.fixture
+    def stderr(self, monkeypatch):
+        buf = StringIO()  # isatty() is False: the plain-stderr branch
+        # Keep the session's safe sink: skip the first-call ``logger.remove()``.
+        monkeypatch.setattr(logging_mod, "_configured", True)
+        with suppress(ValueError):
+            logger.level("USER", no=25, color="<bold>")
+        with patch.object(logging_mod, "sys", wraps=sys) as mock_sys:
+            mock_sys.stderr = buf
+            logging_mod.configure_logging(verbose=False)
+        try:
+            yield buf
+        finally:
+            assert logging_mod._sink_id is not None
+            logger.remove(logging_mod._sink_id)
+            logging_mod._sink_id = None  # the removed id must not reach the next setup
+
+    def test_error_with_exception_prints_the_traceback(self, stderr):
+        try:
+            raise _Boom("judge reply did not parse")
+        except _Boom:
+            logger.opt(exception=True).error("Stage feedback failed for 8")
+
+        out = stderr.getvalue()
+        assert "Stage feedback failed for 8" in out
+        assert "Traceback (most recent call last)" in out
+        assert "_Boom: judge reply did not parse" in out
+
+    def test_the_traceback_renders_no_frame_locals(self, stderr):
+        """Sink-level ``diagnose=False``: a frame's locals carry sample data."""
+        sentinel = "PROMPT-IN-FRAME-LOCALS"
+        record = {"question": sentinel}
+
+        def _grade(_record):
+            raise _Boom("judge reply did not parse")
+
+        def _stage(_record):
+            _grade(_record)
+
+        try:
+            _stage(record)
+        except _Boom:
+            logger.opt(exception=True).error("Stage feedback failed for 8")
+
+        out = stderr.getvalue()
+        assert "Traceback (most recent call last)" in out
+        assert sentinel not in out
+
+    def test_a_line_without_exception_is_one_line(self, stderr):
+        logger.info("plain")
+        log_user("for the user")
+
+        lines = stderr.getvalue().splitlines()
+        assert len(lines) == 2
+        assert lines[0].endswith(" - plain")
+        assert lines[1] == "for the user"
+
+
+class _Boom(Exception):
+    pass
 
 
 class TestTtySink:
