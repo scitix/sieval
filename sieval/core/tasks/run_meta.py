@@ -586,13 +586,21 @@ def model_request_args(model: EvalSubject) -> JSONValue:
     return model.request_args()
 
 
-def request_key(*, model: EvalSubject, task_args: Mapping[str, JSONValue]) -> str:
+def request_key(
+    *,
+    model: EvalSubject,
+    task_args: Mapping[str, JSONValue],
+    applied: Mapping[str, JSONValue] | None = None,
+) -> str:
     """Digest what a task asks, the same for every model under one dialect.
 
     :func:`model_request_args` and the task's inference arguments, without the
     model's ``extra`` or the transport keys a request digest also drops
     (``timeout``, ``stream``). Unlike the ``inference`` digest it leaves out
-    the window, numerics and runner keys, so no resume compares it.
+    the window, numerics and runner keys, so no resume compares it. *applied*
+    is what the task applies from its own ``args``
+    (``Task.applied_request_args``), with the same transport keys dropped;
+    absent when it holds none, so a task that applies nothing keeps its key.
     """
     args = model_request_args(model)
     if isinstance(args, Mapping):
@@ -603,7 +611,12 @@ def request_key(*, model: EvalSubject, task_args: Mapping[str, JSONValue]) -> st
             args["params"] = {
                 k: v for k, v in params.items() if k not in _TRANSPORT_KEYS
             }
-    return digest({"model_args": args, "task_args": dict(task_args)})
+    payload: dict[str, JSONValue] = {"model_args": args, "task_args": dict(task_args)}
+    if applied:
+        applied = {k: v for k, v in applied.items() if k not in _TRANSPORT_KEYS}
+        if applied:
+            payload["applied"] = dict(applied)
+    return digest(payload)
 
 
 def helper_identity(
@@ -638,6 +651,7 @@ def inference_identity(
     helper: Mapping[str, JSONValue] | None = None,
     numerics: Numerics | None = None,
     parsers: Parsers | None = None,
+    applied: Mapping[str, JSONValue] | None = None,
 ) -> InferenceIdentity:
     """Digest the request and any subject identity needed for safe resume.
 
@@ -649,6 +663,7 @@ def inference_identity(
     A :class:`Model` subject's name and serving are compared outside this
     digest; an external :class:`EvalSubject`'s ``call_key()`` and its *helper*
     (:func:`helper_identity`) are inside it. ``request_key`` is not.
+    *applied* reaches only ``request_key`` (:func:`request_key`).
     """
     payload = {
         "model_args": model_request_args(model),
@@ -662,7 +677,7 @@ def inference_identity(
         payload["helper"] = dict(helper)
     identity: InferenceIdentity = {
         "digest": digest(payload),
-        "request_key": request_key(model=model, task_args=task_args),
+        "request_key": request_key(model=model, task_args=task_args, applied=applied),
     }
     if numerics:
         identity["numerics"] = dict(numerics)

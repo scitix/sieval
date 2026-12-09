@@ -154,6 +154,19 @@ class StopTask(RecordTask):
         return await self.model.agenerate(pre["prompt"])
 
 
+class BudgetTask(RecordTask):
+    """Applies a ``max_tokens`` its ``preprocess`` also reads, the shape #309 is for."""
+
+    def __init__(self, dataset, model, name=None, max_tokens: int = 4096):
+        super().__init__(dataset=dataset, model=model, name=name)
+        self._max_tokens = max_tokens
+
+    async def preprocess(self, raw, ctx):
+        if self._max_tokens <= 0:
+            raise ValueError("a budget must be positive")
+        return await super().preprocess(raw, ctx)
+
+
 class OtherModel(MockCountingChatModel):
     """A counting mock under another model name, so its inference differs."""
 
@@ -470,6 +483,44 @@ class TestRequestKey:
             model=task.model, task_args=task.inference_args()
         )
         assert model.call_count == 0
+
+    @pytest.mark.anyio
+    async def test_a_budget_the_task_applies_itself_changes_it(self, tmp_path):
+        """#309: two runs of one task differing only in the ``max_tokens`` it
+        applies from its own args record two keys, and the same digest."""
+        recorded = []
+        for name, max_tokens in (("a", 4096), ("b", 32768)):
+            task, _ = _counting_task()
+            task._max_tokens = max_tokens
+            runner = TaskRunner(task, make_config(tmp_path / name))
+            await runner.arun()
+            recorded.append(_meta(runner.root_dir)["identity"]["inference"])
+            assert recorded[-1]["request_key"] == runner.request_identity()
+        assert recorded[0]["request_key"] != recorded[1]["request_key"]
+        assert recorded[0]["digest"] == recorded[1]["digest"]
+
+    @pytest.mark.anyio
+    async def test_a_budget_preprocess_reads_reruns_every_sample(self, tmp_path):
+        """The supported shape: ``preprocess`` reads the budget, so a resume
+        with another value reruns every sample and records the new key."""
+        await TaskRunner(
+            BudgetTask(MockDataset(SAMPLES), MockCountingChatModel(answers=ANSWERS)),
+            make_config(tmp_path),
+        ).arun()
+        root = tmp_path / "results"
+        before = _meta(root)["identity"]["inference"]["request_key"]
+
+        model = MockCountingChatModel(answers=ANSWERS)
+        runner = TaskRunner(
+            BudgetTask(MockDataset(SAMPLES), model, max_tokens=32768),
+            make_config(tmp_path, resume=True),
+        )
+        await runner.arun()
+
+        assert model.call_count == len(SAMPLES)
+        inference = _meta(root)["identity"]["inference"]
+        assert inference["request_key"] != before
+        assert inference["request_key"] == runner.request_identity()
 
 
 def _counting_task(model_cls=MockCountingChatModel):
