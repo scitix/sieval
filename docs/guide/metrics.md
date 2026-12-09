@@ -42,10 +42,34 @@ a value in band (`hle_0shot_gen`'s `calibration_error`). Consumers that read
 `score` and pass the rest through are unaffected.
 
 `sieval` holds the runner's counts: `total`, `final`, `failed`,
-`anomalies` (final samples an anomaly rule flagged, matching `anomalies.json`)
-and `context_overflow` (samples whose prompt the model under test refused as
-longer than its context window, below). A resume reuses `report.json` only
-when `final == total` and `failed == 0`.
+`failed_by` (below), `anomalies` (final samples an anomaly rule flagged,
+matching `anomalies.json`) and `context_overflow` (samples whose prompt the
+model under test refused as longer than its context window, below). A resume
+reuses `report.json` only when `final == total` and `failed == 0`.
+
+`failed_by` says why the `failed` samples failed, by the stage they failed in
+and then the recorded reason, the same `error_action` and `error_reason` a
+task directory's `failed/*.idx` holds. Its counts sum to `failed`, and it is
+`{}` when nothing failed:
+
+```json
+"failed": 3,
+"failed_by": {
+  "feedback": {"exception::UngradedSample": 2},
+  "infer": {"context_overflow": 1}
+}
+```
+
+A stage is `preprocess`, `infer`, `postprocess` or `feedback`. A sample the
+runner stopped rather than a stage, at `iteration_limit` or `retry_limit`, is
+under `runner`. `retry_limit` does not record what the retries failed with:
+rolling a sample back for a retry clears its reason, so the attempts that
+failed are in `failed/*.idx`, not here. A reason is `exception::<Class>`,
+`non_retriable`, `context_overflow`, `engine_died`, `engine_died_unsent`,
+`barrier_iteration` or one of the two limits, and `unknown` for a failure
+recorded without one. A resume counts the samples failed now, with the reason
+their last attempt recorded. Reports written before SiEval added it have no
+`failed_by`.
 
 **Context overflow.** A prompt longer than the subject model's context window
 is refused by the server, deterministically for that model: no retry or resume

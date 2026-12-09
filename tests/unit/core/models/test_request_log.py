@@ -29,10 +29,13 @@ from sieval.core.models.dialects.anthropic_messages import AnthropicMessagesDial
 from sieval.core.models.dialects.google_genai import GoogleGenAIDialect
 from sieval.core.models.dialects.sglang_native import SglangNativeDialect
 from sieval.core.models.ir import (
+    FINISH_SOURCE_CANDIDATE,
+    FINISH_SOURCE_PROMPT_BLOCK,
     ChatInput,
     ChatMessage,
     CompletionInput,
     Request,
+    Response,
     SamplingParams,
     SchedulingParams,
     TextPart,
@@ -113,7 +116,7 @@ def _chat_body(text: str = "hi") -> dict[str, Any]:
     }
 
 
-def _sse_chat(text: str = "hi") -> httpx.Response:
+def _sse_chat(text: str = "hi", finish_reason: str = "stop") -> httpx.Response:
     chunk = {
         "id": "c1",
         "object": "chat.completion.chunk",
@@ -123,7 +126,7 @@ def _sse_chat(text: str = "hi") -> httpx.Response:
             {
                 "index": 0,
                 "delta": {"role": "assistant", "content": text},
-                "finish_reason": "stop",
+                "finish_reason": finish_reason,
             }
         ],
         "usage": {"prompt_tokens": 3, "completion_tokens": 1, "total_tokens": 4},
@@ -905,6 +908,104 @@ class TestModelArun:
         assert isinstance(in_flight, dict)
         assert in_flight["model_shared"] == {"borrowed": 1, "total": 8}
         assert in_flight["model_local"] == {"borrowed": 1, "total": 2}
+
+
+class TestContentFiltered:
+    """A 2xx whose every choice a provider's filter withheld is
+    ``content_filtered``, not ``2xx``."""
+
+    @pytest.mark.anyio
+    async def test_a_filtered_chat_reply_is_its_own_outcome(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        replies = [_sse_chat("", "content_filter"), _sse_chat()]
+
+        def client(**kwargs: Any) -> RecordingOpenAIClient:
+            return RecordingOpenAIClient(
+                transport=httpx.MockTransport(lambda _: replies.pop(0)), **kwargs
+            )
+
+        monkeypatch.setattr(
+            "sieval.core.models._legacy_binding.RecordingOpenAIClient", client
+        )
+        model = ChatModel(model="judge", api_base="https://gw.example/v1", api_key="k")
+        sink = _Sink()
+        with stage_scope(_scope(sink)):
+            filtered = await model.agenerate("q")
+            await model.agenerate("q")
+
+        assert filtered.finish_reasons == ["content_filter"]
+        first, second = sink.lines
+        assert (first["status"], first["outcome"]) == (200, "content_filtered")
+        assert first["error"] is None
+        # The call still cost its tokens.
+        assert first["usage"] == {
+            "input_tokens": 3,
+            "output_tokens": 1,
+            "total_tokens": 4,
+        }
+        assert second["outcome"] == "2xx"
+
+        log = TaskRequestLog(
+            tmp_path, subject=None, judges={}, max_bytes=1 << 20, max_files=1
+        )
+        for line in sink.lines:
+            log.record(line)
+        counts = log.counts()
+        assert counts is not None
+        [summary] = counts["infer"].values()
+        assert summary["outcomes"] == {"2xx": 1, "content_filtered": 1}
+
+    @staticmethod
+    def _outcome(response: Response, status: int = 200) -> object:
+        sink = _Sink()
+        with (
+            stage_scope(_scope(sink)),
+            observe_call(
+                model_meta=lambda: {"model": "m"}, model={}, n=1, limiters={}
+            ) as call,
+        ):
+            assert call is not None
+            attempt = call.begin_attempt(0)
+            attempt.outcome = rl.status_outcome(status)
+            call.mark_content_filtered(response)
+        [line] = sink.lines
+        return line["outcome"]
+
+    @pytest.mark.parametrize(
+        ("reasons", "sources", "outcome"),
+        [
+            (("content_filter",), None, "content_filtered"),
+            (("refusal",), None, "content_filtered"),
+            (("SAFETY",), (FINISH_SOURCE_CANDIDATE,), "content_filtered"),
+            # A prompt block withholds the reply whatever its reason.
+            (("OTHER",), (FINISH_SOURCE_PROMPT_BLOCK,), "content_filtered"),
+            # A Google policy word without its source cannot say.
+            (("SAFETY",), None, "2xx"),
+            (("stop",), None, "2xx"),
+            (("length",), None, "2xx"),
+            # One answered choice of two is an answer.
+            (("content_filter", "stop"), None, "2xx"),
+            (("content_filter", "content_filter"), None, "content_filtered"),
+        ],
+    )
+    def test_every_choice_must_be_filtered(
+        self,
+        reasons: tuple[str, ...],
+        sources: tuple[str, ...] | None,
+        outcome: str,
+    ) -> None:
+        response = Response(
+            texts=("",) * len(reasons),
+            finish_reasons=reasons,
+            finish_reason_sources=sources,
+        )
+        assert self._outcome(response) == outcome
+
+    def test_a_reply_without_finish_reasons_or_a_2xx_is_left_alone(self) -> None:
+        assert self._outcome(Response(texts=("",))) == "2xx"
+        filtered = Response(texts=("",), finish_reasons=("content_filter",))
+        assert self._outcome(filtered, status=429) == "429"
 
 
 class TestHelpers:

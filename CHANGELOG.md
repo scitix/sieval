@@ -9,8 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- **`report.json` says why samples failed (#305).** The `sieval` block gains `failed_by`: the `failed` samples counted by stage, then recorded `error_reason` (`{"feedback": {"exception::UngradedSample": 3}}`). Counts sum to `failed`; `iteration_limit` / `retry_limit` are under `runner`, and `retry_limit` does not record what the retries failed with (the rollback clears it). Additive: `RESULT_SCHEMA_VERSION` stays 1, no resume reads it, older reports lack the key. See `docs/guide/metrics.md`.
 - **`EvalSubject` for tasks that evaluate a system outside `Model` (#299).** A plugin declares `requires_model = False`, provides its subject's identity and serving facts, and records external calls with `subject_call()` and `RecordingAsyncClient`. No placeholder model is needed. A helper `Model` bound beside the subject is part of the inference identity. Existing `Model` task identities are unchanged. See `docs/guide/eval-subjects.md`.
 - **`api_base_env` for inline judge endpoints (#298).** An inline `grader` / `extractor` may name the variable holding its URL, top level or in `args`. Conflicts and an unset or empty variable are refused at plan time. The resolved URL is the binding identity, so a literal `api_base` with the same URL resumes the same outputs; call records add `api_base_env`.
+
+### Changed
+
+- **A filtered reply is its own request outcome (#305).** In `requests.jsonl` and every request summary, a 2xx response whose every choice the provider's filter withheld (`content_filter`, Anthropic's `refusal`, a Gemini policy stop such as `SAFETY`, or a blocked prompt) counts under `content_filtered` instead of `2xx`. Status and usage stay recorded. To count every 2xx, add the two. `subject_call()` attempts are not classified. `RESULT_SCHEMA_VERSION` stays 1: no resume reads these counts.
 
 ### Fixed
 
