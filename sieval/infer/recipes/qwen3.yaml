@@ -52,8 +52,12 @@ _family: qwen3
 #
 # `moe: true` marks a MoE recipe. A MoE's size counts every expert, so MoE
 # and dense buckets are matched separately and may overlap: a MoE checkpoint
-# only matches a `moe: true` recipe, a dense one only the others. A 37B
-# Qwen3-MoE therefore gets no recipe rather than the dense qwen3-32b one.
+# only matches a `moe: true` recipe, a dense one only the others. The MoE
+# recipes bound the active count (`active_range`) instead of the total: a
+# variant with more experts (the lab's 160-expert A3B, 37B total) keeps its
+# active count and its parsers. `measured_weight_gb` is the checkpoint the
+# memory settings were measured on; a heavier one is served with them and
+# warned about.
 
 qwen3-0.6b:
   size_range: [0.3, 1]
@@ -422,7 +426,9 @@ qwen3-14b:
 
 qwen3-30b-a3b:
   moe: true
-  size_range: [20, 32]
+  active_range: [2, 5]
+  # Qwen/Qwen3-30B-A3B's safetensors.
+  measured_weight_gb: 61.1
   tested_versions:
     vllm: [">=0.9.0"]
     sglang: [">=0.4.6.post1", "==0.0.0.dev1"]
@@ -647,7 +653,7 @@ qwen3-72b:
 
 qwen3-235b-a22b:
   moe: true
-  size_range: [200, 250]
+  active_range: [15, 30]
   tested_versions:
     vllm: [">=0.9.0"]
     sglang: [">=0.4.6.post1", "==0.0.0.dev1"]

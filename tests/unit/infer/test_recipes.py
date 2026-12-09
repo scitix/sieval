@@ -17,6 +17,7 @@ from sieval.infer.recipes import (
     Recipe,
     capability_model_type,
     check_tested_versions,
+    heavier_weights_warning,
     list_recipes,
     load_family_recipes,
     load_recipe,
@@ -787,8 +788,9 @@ class TestRecipeFileCache:
         assert load_recipe("zz-cache-1b").size_range == (3.0, 4.0)
 
 
-# Qwen3-30B-A3B's dimensions; ``num_experts`` is varied below.
+# Qwen/Qwen3-30B-A3B's config.json: 128 experts, 8 per token.
 _QWEN3_MOE_CONFIG: dict[str, object] = {
+    "architectures": ["Qwen3MoeForCausalLM"],
     "vocab_size": 151936,
     "hidden_size": 2048,
     "num_hidden_layers": 48,
@@ -797,8 +799,53 @@ _QWEN3_MOE_CONFIG: dict[str, object] = {
     "intermediate_size": 6144,
     "moe_intermediate_size": 768,
     "num_experts": 128,
+    "num_experts_per_tok": 8,
     "decoder_sparse_step": 1,
     "mlp_only_layers": [],
+}
+
+# The lab's 160-expert A3B variant (scitix/sieval#307): the same dimensions
+# with 160 experts, 37.3B total, 75.6 GB of bf16 weights.
+_QWEN3_MOE_160E_CONFIG: dict[str, object] = {
+    **_QWEN3_MOE_CONFIG,
+    "architectures": ["UBioQwen3MoeForCausalLM"],
+    "num_experts": 160,
+}
+
+# Qwen3.6-35B-A3B's shape: a multimodal wrapper whose language model, experts
+# included, sits under ``text_config``; the top level names no dimensions.
+_TEXT_CONFIG_MOE_CONFIG: dict[str, object] = {
+    "architectures": ["Qwen3_5MoeForConditionalGeneration"],
+    "model_type": "qwen3_5_moe",
+    "text_config": {
+        "vocab_size": 248320,
+        "hidden_size": 2048,
+        "num_hidden_layers": 40,
+        "num_attention_heads": 16,
+        "num_key_value_heads": 2,
+        "moe_intermediate_size": 512,
+        "shared_expert_intermediate_size": 512,
+        "num_experts": 256,
+        "num_experts_per_tok": 8,
+    },
+}
+
+# GLM-5's shape: DeepSeek-style ``n_routed_experts`` with leading dense layers.
+_ROUTED_EXPERTS_CONFIG: dict[str, object] = {
+    "architectures": ["Glm5NextForConditionalGeneration"],
+    "text_config": {
+        "vocab_size": 154880,
+        "hidden_size": 4096,
+        "num_hidden_layers": 45,
+        "num_attention_heads": 64,
+        "num_key_value_heads": 64,
+        "intermediate_size": 12288,
+        "moe_intermediate_size": 2048,
+        "n_routed_experts": 288,
+        "n_shared_experts": 1,
+        "num_experts_per_tok": 8,
+        "first_k_dense_replace": 3,
+    },
 }
 
 # Qwen3-32B's: head_dim 128 exceeds hidden_size / num_attention_heads (80),
@@ -814,20 +861,86 @@ _QWEN3_32B_CONFIG: dict[str, object] = {
 }
 
 
+def _match(config: dict[str, object], family: str = "qwen3") -> Recipe | None:
+    is_moe = extract_moe_info(config)[0]
+    active = _estimate_params_billions(config, active=True) if is_moe else None
+    return match_recipe(
+        family,
+        _estimate_params_billions(config),
+        is_moe=is_moe,
+        active_billions=active or None,
+    )
+
+
+class TestMoeShape:
+    """What config.json says makes a checkpoint MoE, wherever it says it."""
+
+    @pytest.mark.parametrize(
+        ("config", "experts"),
+        [
+            (_QWEN3_MOE_CONFIG, 128),
+            (_QWEN3_MOE_160E_CONFIG, 160),
+            (_TEXT_CONFIG_MOE_CONFIG, 256),
+            (_ROUTED_EXPERTS_CONFIG, 288),
+        ],
+    )
+    def test_experts_are_found(self, config: dict[str, object], experts: int) -> None:
+        is_moe, num_experts, num_layers = extract_moe_info(config)
+        assert (is_moe, num_experts) == (True, experts)
+        assert num_layers > 0
+
+    def test_dense_is_not_moe(self) -> None:
+        assert extract_moe_info(_QWEN3_32B_CONFIG) == (False, None, 64)
+
+    @pytest.mark.parametrize(
+        ("config", "total", "active"),
+        [
+            # Real totals: 30.5B / 3.3B, 37.8B / 3.4B, 35B / 3B, ~330B / ~15B.
+            (_QWEN3_MOE_CONFIG, (29, 32), (2, 4)),
+            (_QWEN3_MOE_160E_CONFIG, (36, 39), (2, 4)),
+            (_TEXT_CONFIG_MOE_CONFIG, (30, 37), (2, 4)),
+            (_ROUTED_EXPERTS_CONFIG, (280, 340), (12, 18)),
+        ],
+    )
+    def test_total_and_active_estimates(
+        self,
+        config: dict[str, object],
+        total: tuple[float, float],
+        active: tuple[float, float],
+    ) -> None:
+        assert total[0] < _estimate_params_billions(config) < total[1]
+        assert active[0] < _estimate_params_billions(config, active=True) < active[1]
+
+    def test_active_is_unknown_without_experts_per_token(self) -> None:
+        config = {**_QWEN3_MOE_CONFIG}
+        del config["num_experts_per_tok"]
+        assert _estimate_params_billions(config, active=True) == 0.0
+
+
 class TestMatchRecipeKind:
     """A MoE checkpoint matches MoE recipes only, a dense one dense only
     (scitix/sieval#307): a MoE's size counts every expert, so the two kinds'
     totals share one axis without sharing memory needs."""
 
-    def test_moe_above_its_bucket_is_refused_not_matched_dense(self) -> None:
+    def test_160_expert_variant_gets_the_a3b_recipe_not_dense_32b(self) -> None:
         """The reported case: a 37.3B Qwen3-MoE got the dense qwen3-32b
-        recipe and its 0.90 mem_fraction_static, then OOMed."""
-        config = {**_QWEN3_MOE_CONFIG, "num_experts": 160}
-        size = _estimate_params_billions(config)
-        assert 37.0 < size < 38.0
-        assert extract_moe_info(config)[0] is True
+        recipe and its 0.90 mem_fraction_static, then OOMed. Its active count
+        is the official A3B's, so it keeps that recipe's parsers."""
+        recipe = _match(_QWEN3_MOE_160E_CONFIG)
+        assert recipe is not None
+        assert recipe.name == "qwen3-30b-a3b"
 
-        assert match_recipe("qwen3", size, is_moe=True) is None
+    def test_official_a3b_still_matches(self) -> None:
+        recipe = _match(_QWEN3_MOE_CONFIG)
+        assert recipe is not None
+        assert recipe.name == "qwen3-30b-a3b"
+
+    def test_text_config_moe_is_not_read_as_dense(self) -> None:
+        """Qwen3.6-35B-A3B used to read as a 0B dense checkpoint, and by its
+        directory's ``35B`` label got the dense qwen3-32b recipe."""
+        recipe = _match(_TEXT_CONFIG_MOE_CONFIG)
+        assert recipe is not None
+        assert recipe.moe
 
     def test_dense_still_matches_the_dense_bucket(self) -> None:
         recipe = match_recipe("qwen3", 37.3, is_moe=False)
@@ -835,30 +948,35 @@ class TestMatchRecipeKind:
         assert recipe.name == "qwen3-32b"
 
     def test_unlabeled_qwen3_32b_matches_dense_not_moe(self) -> None:
-        """The reverse case: its estimate falls in qwen3-30b-a3b's range."""
+        """The reverse case: its estimate falls in qwen3-30b-a3b's old range."""
         size = _estimate_params_billions(_QWEN3_32B_CONFIG)
         assert 20.0 <= size < 32.0
-        assert extract_moe_info(_QWEN3_32B_CONFIG)[0] is False
 
-        recipe = match_recipe("qwen3", size, is_moe=False)
+        recipe = _match(_QWEN3_32B_CONFIG)
         assert recipe is not None
         assert recipe.name == "qwen3-32b"
 
     @pytest.mark.parametrize(
-        ("family", "size", "expected"),
+        ("family", "size", "active", "expected"),
         [
-            ("qwen3", 30.5, "qwen3-30b-a3b"),
-            ("qwen3", 235.0, "qwen3-235b-a22b"),
-            ("gpt-oss", 20.7, "gpt-oss-20b"),
-            ("gpt-oss", 116.5, "gpt-oss-120b"),
+            ("qwen3", 30.5, 3.3, "qwen3-30b-a3b"),
+            ("qwen3", 235.0, 22.0, "qwen3-235b-a22b"),
+            ("gpt-oss", 20.7, 3.6, "gpt-oss-20b"),
+            ("gpt-oss", 116.5, 5.1, "gpt-oss-120b"),
         ],
     )
     def test_moe_matches_its_moe_recipe(
-        self, family: str, size: float, expected: str
+        self, family: str, size: float, active: float, expected: str
     ) -> None:
-        recipe = match_recipe(family, size, is_moe=True)
+        recipe = match_recipe(family, size, is_moe=True, active_billions=active)
         assert recipe is not None
         assert recipe.name == expected
+
+    def test_active_between_buckets_is_refused(self) -> None:
+        assert match_recipe("qwen3", 80.0, is_moe=True, active_billions=10.0) is None
+
+    def test_unknown_active_cannot_match_an_active_range(self) -> None:
+        assert match_recipe("qwen3", 30.5, is_moe=True) is None
 
     @pytest.mark.parametrize(
         ("family", "size"),
@@ -872,9 +990,11 @@ class TestMatchRecipeKind:
         assert match_recipe("qwen2.5", 32.0, is_moe=False) is not None
         assert match_recipe("qwen2.5", 32.0, is_moe=True) is None
 
-    def test_miss_names_the_kind(self) -> None:
-        output = _capture_logs(lambda: match_recipe("qwen3", 37.3, is_moe=True))
-        assert "No size match for 37.3B MoE params" in output
+    def test_miss_names_the_kind_and_active_count(self) -> None:
+        output = _capture_logs(
+            lambda: match_recipe("qwen3", 80.0, is_moe=True, active_billions=10.0)
+        )
+        assert "No size match for 80.0B MoE params (10.0B active)" in output
 
     def test_moe_must_be_a_bool(self) -> None:
         """A quoted or misspelt value must not silently read as dense."""
@@ -884,6 +1004,40 @@ class TestMatchRecipeKind:
     def test_moe_defaults_to_dense(self) -> None:
         assert _parse_recipe("test-8b", {}).moe is False
         assert _parse_recipe("test-30b-a3b", {"moe": True}).moe is True
+
+    def test_active_range_needs_moe(self) -> None:
+        with pytest.raises(ValueError, match="active_range but not moe"):
+            _parse_recipe("test-8b", {"active_range": [2, 5]})
+
+    def test_active_range_must_be_a_pair(self) -> None:
+        with pytest.raises(ValueError, match="active_range"):
+            _parse_recipe("test-a3b", {"moe": True, "active_range": "2-5"})
+
+
+class TestHeavierWeightsWarning:
+    """Memory settings are measured on one checkpoint; a heavier one is served
+    with them and warned about, since only a launch shows whether they fit."""
+
+    def test_heavier_checkpoint_warns_with_both_sizes(self) -> None:
+        recipe = load_recipe("qwen3-30b-a3b")
+        warning = heavier_weights_warning(recipe, 75_566_051_328)
+        assert warning is not None
+        assert "61.1 GB" in warning
+        assert "75.6 GB" in warning
+        assert "overrides" in warning
+
+    @pytest.mark.parametrize("weight_bytes", [61_064_000_000, 63_000_000_000, None])
+    def test_measured_size_or_unknown_is_quiet(self, weight_bytes: int | None) -> None:
+        recipe = load_recipe("qwen3-30b-a3b")
+        assert heavier_weights_warning(recipe, weight_bytes) is None
+
+    def test_recipe_without_a_measurement_is_quiet(self) -> None:
+        recipe = load_recipe("qwen3-32b")
+        assert heavier_weights_warning(recipe, 10**12) is None
+
+    def test_measured_weight_must_be_a_number(self) -> None:
+        with pytest.raises(ValueError, match="measured_weight_gb"):
+            _parse_recipe("test-8b", {"measured_weight_gb": "61"})
 
 
 class TestShippedRecipeKinds:
@@ -898,13 +1052,24 @@ class TestShippedRecipeKinds:
         return families
 
     def test_same_kind_buckets_do_not_overlap(self) -> None:
-        """Only MoE and dense buckets may overlap; within a kind, two
-        overlapping ranges would make the match depend on file order."""
+        """Only MoE and dense buckets may overlap; within a kind, two recipes
+        whose total and active ranges both overlap would make the match
+        depend on file order."""
+
+        def overlap(a: tuple[float, float], b: tuple[float, float]) -> bool:
+            return a[0] < b[1] and b[0] < a[1]
+
+        anything = (0.0, float("inf"))
         for family, recipes in self._families().items():
             for moe in (False, True):
-                ranges = sorted(r.size_range for r in recipes if r.moe == moe)
-                for (_, hi), (lo, _) in itertools.pairwise(ranges):
-                    assert hi <= lo, f"{family} moe={moe}: {ranges}"
+                kind = [r for r in recipes if r.moe == moe]
+                for a, b in itertools.combinations(kind, 2):
+                    assert not (
+                        overlap(a.size_range, b.size_range)
+                        and overlap(
+                            a.active_range or anything, b.active_range or anything
+                        )
+                    ), f"{family}: {a.name} and {b.name} overlap"
 
     def test_active_size_label_means_moe(self) -> None:
         """A name with an active-parameter label (``-a3b``) serves MoE."""

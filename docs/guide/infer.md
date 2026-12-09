@@ -42,10 +42,20 @@ estimate from its dimensions gives the total parameter count, and the recipe
 whose `size_range` holds that count is used. An `A3B`-style label is the active
 count of a MoE and is never read as the size.
 
-A MoE checkpoint matches only recipes declaring `moe: true`, a dense one only
-the others. A MoE's total counts every expert, so it can fall in a dense
-bucket whose memory settings do not fit it. When no recipe of its kind covers
-the size, auto-selection is refused; state `recipe` or `overrides`.
+A checkpoint is MoE when its config names more than one routed expert
+(`num_experts`, `num_local_experts` or `n_routed_experts`), at the top level or
+under `text_config`, where multimodal checkpoints keep their language model. A
+MoE checkpoint matches only recipes declaring `moe: true`, a dense one only the
+others. A MoE recipe may bound the active count instead of the total
+(`active_range`), so a variant with more experts, such as a 160-expert A3B
+(37B total), still matches the A3B recipe. When no recipe of its kind covers
+the checkpoint, auto-selection fails, or proceeds with `overrides` alone and a
+warning.
+
+A recipe's memory settings were measured on one checkpoint
+(`measured_weight_gb`). A heavier checkpoint is served with them and warned
+about: they are a starting point. Watch its first launch, and set the memory
+fraction in `overrides` if it runs out of memory.
 
 ### Model type and the capability layer
 

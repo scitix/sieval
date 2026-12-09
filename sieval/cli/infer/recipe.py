@@ -34,7 +34,6 @@ from sieval.infer.recipes import (
     list_recipes,
     load_family_recipes,
     load_recipe,
-    match_recipe,
     resolve_capability_profile,
     resolve_hardware_profile,
 )
@@ -53,7 +52,11 @@ from sieval.infer.topology.models import (
     RoleAssignment,
     WellKnownRole,
 )
-from sieval.infer.topology.resolver import precision_key
+from sieval.infer.topology.resolver import (
+    match_identity,
+    precision_key,
+    warn_heavier_weights,
+)
 
 
 class ResolvedInferConfig(NamedTuple):
@@ -286,6 +289,7 @@ async def _resolve_recipe_params(
     gpu_model = gpu.model if gpu else None
     profile = resolve_hardware_profile(recipe, gpu_model, prec_key, backend_name)
     capabilities = resolve_capability_profile(recipe, capability, backend_name)
+    warn_heavier_weights(recipe, checkpoint, backend_name, overrides)
 
     params: dict[str, ParamValue] = {}
     if profile is None and identity.dtype and "dtype" not in overrides:
@@ -430,9 +434,7 @@ async def _try_auto_resolve_recipe(
         ) from exc
 
     # Introspection succeeded — try recipe matching
-    recipe = match_recipe(
-        identity.family, identity.param_billions, is_moe=identity.is_moe
-    )
+    recipe = match_identity(identity)
     kind = "MoE" if identity.is_moe else "dense"
 
     if recipe is not None:
