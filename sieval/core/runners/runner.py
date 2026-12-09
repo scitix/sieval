@@ -1821,10 +1821,6 @@ class TaskRunner:
                         new_ctx = _run_stage(TaskStage.FEEDBACK, fb, finalize=finalize)
 
         except Exception as e:
-            # The loss itself is reported once, by the CLI.
-            logger.opt(exception=not isinstance(e, EngineDiedError)).error(
-                "Stage {} failed for {}", action, ctx.sample_id
-            )
             # A task raising `NonRetriableSampleError` has declared the outcome
             # deterministic in this sample's own input, so it earns the one reason
             # the loader will not roll back.
@@ -1838,7 +1834,18 @@ class TaskRunner:
                 reason = NON_RETRIABLE_REASON
             else:
                 reason = f"exception::{e.__class__.__name__}"
-            new_ctx = ctx.to_failed(action, reason, _failure_message(e))
+            message = _failure_message(e)
+            # The loss itself is reported once, by the CLI. This line names the
+            # recorded reason, so the log alone tells one failure from another.
+            first_line = message.partition("\n")[0]
+            logger.opt(exception=not isinstance(e, EngineDiedError)).error(
+                "Stage {} failed for {}: {}{}",
+                action,
+                ctx.sample_id,
+                reason,
+                f": {first_line}" if first_line else "",
+            )
+            new_ctx = ctx.to_failed(action, reason, message)
 
         # Outside the handler above: a failed `meta.json` write fails the task,
         # not this sample.
