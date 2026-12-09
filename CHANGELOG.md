@@ -12,6 +12,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - **`EvalSubject` for tasks that evaluate a system outside `Model` (#299).** A plugin declares `requires_model = False`, provides its subject's identity and serving facts, and records external calls with `subject_call()` and `RecordingAsyncClient`. No placeholder model is needed. A helper `Model` bound beside the subject is part of the inference identity. Existing `Model` task identities are unchanged. See `docs/guide/eval-subjects.md`.
 - **`api_base_env` for inline judge endpoints (#298).** An inline `grader` / `extractor` may name the variable holding its URL, top level or in `args`. Conflicts and an unset or empty variable are refused at plan time. The resolved URL is the binding identity, so a literal `api_base` with the same URL resumes the same outputs; call records add `api_base_env`.
 
+### Fixed
+
+- **Typer is capped below 0.26 (#303).** Typer 0.26 vendors Click, and the CLI still relies on external Click types: a bare `--resume` was refused and a failed `eval --dry-run -o json` wrote two JSON documents. Installs outside the PDM lock now resolve a compatible Typer.
+
 ## [0.17.0] - 2026-11-14
 
 A minor bump with a breaking change for readers of request summaries: an
