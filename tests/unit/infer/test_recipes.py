@@ -804,11 +804,11 @@ _QWEN3_MOE_CONFIG: dict[str, object] = {
     "mlp_only_layers": [],
 }
 
-# The lab's 160-expert A3B variant (scitix/sieval#307): the same dimensions
+# A 160-expert A3B variant (scitix/sieval#307): the same dimensions
 # with 160 experts, 37.3B total, 75.6 GB of bf16 weights.
 _QWEN3_MOE_160E_CONFIG: dict[str, object] = {
     **_QWEN3_MOE_CONFIG,
-    "architectures": ["UBioQwen3MoeForCausalLM"],
+    "architectures": ["CustomQwen3MoeForCausalLM"],
     "num_experts": 160,
 }
 

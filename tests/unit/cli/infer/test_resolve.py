@@ -360,14 +360,14 @@ class TestAutoResolveNoMatchNoOverrides:
 
     @pytest.mark.anyio
     async def test_160_expert_moe_gets_the_a3b_recipe(self, tmp_path: Path) -> None:
-        """The lab's 160-expert A3B, unlabeled, used to take the dense
+        """A 160-expert A3B, unlabeled, used to take the dense
         qwen3-32b recipe (scitix/sieval#307). It matches qwen3-30b-a3b by its
         active count, keeps the parsers, and is warned that its 75.6 GB of
         weights exceed the 61.1 GB the memory fraction was measured on."""
         model_dir = tmp_path / "custom-moe"
         model_dir.mkdir()
         config = {
-            "architectures": ["UBioQwen3MoeForCausalLM"],
+            "architectures": ["CustomQwen3MoeForCausalLM"],
             "model_type": "qwen3_moe",
             "vocab_size": 151936,
             "hidden_size": 2048,

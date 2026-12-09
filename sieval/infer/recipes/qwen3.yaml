@@ -54,7 +54,7 @@ _family: qwen3
 # and dense buckets are matched separately and may overlap: a MoE checkpoint
 # only matches a `moe: true` recipe, a dense one only the others. The MoE
 # recipes bound the active count (`active_range`) instead of the total: a
-# variant with more experts (the lab's 160-expert A3B, 37B total) keeps its
+# variant with more experts (a 160-expert A3B, 37B total) keeps its
 # active count and its parsers. `measured_weight_gb` is the checkpoint the
 # memory settings were measured on; a heavier one is served with them and
 # warned about.

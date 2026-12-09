@@ -395,7 +395,7 @@ def match_recipe(
             estimate in a MoE one, and neither recipe fits the other kind.
         active_billions: A MoE's parameters used per token. A recipe
             declaring ``active_range`` matches only when it holds them, so
-            the lab's 160-expert Qwen3-MoE (37B total, 3B active) matches
+            a 160-expert Qwen3-MoE (37B total, 3B active) matches
             ``qwen3-30b-a3b`` while a 22B-active one does not.
 
     Returns:
