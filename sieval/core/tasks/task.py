@@ -457,6 +457,24 @@ class Task[
             args["logprobs"] = logprobs
         return args
 
+    def applied_request_args(self) -> Mapping[str, JSONValue]:
+        """Request arguments the task applies from its own ``args``, for
+        ``request_key`` only.
+
+        Report an argument ``preprocess`` also reads: a change to it then
+        reruns every sample, and this hook only makes the change visible in
+        ``identity.inference.request_key``, which no resume compares. An
+        argument ``preprocess`` does not read is compared nowhere, so a
+        resumed directory would keep its samples and record the new key. The
+        default reports a ``self._max_tokens`` the task holds when it is an
+        integer; override it to report more.
+        """
+        args: dict[str, JSONValue] = {}
+        max_tokens = getattr(self, "_max_tokens", None)
+        if isinstance(max_tokens, int) and not isinstance(max_tokens, bool):
+            args["max_tokens"] = max_tokens
+        return args
+
     #: Constructor parameters :meth:`grader_args` never reports: the inputs every
     #: task takes, the pooled role models (each judge is identified on its own),
     #: and pure scheduling. A task adds its own arguments that cannot change a

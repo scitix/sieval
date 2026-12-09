@@ -338,6 +338,7 @@ class TestFailPolicy:
         task_dir = tmp_path / "results" / "t"
         counts = _read(task_dir, "report.json")["sieval"]
         assert counts["failed"] == 1
+        assert counts["failed_by"] == {"infer": {"context_overflow": 1}}
         assert counts["context_overflow"] == 1
         assert counts["anomalies"] == 0
 
@@ -345,7 +346,9 @@ class TestFailPolicy:
         before = asked.count("Q2")
         await arun_session(config, resume=True)
         assert asked.count("Q2") == before == 1
-        assert _read(task_dir, "report.json")["sieval"]["failed"] == 1
+        resumed = _read(task_dir, "report.json")["sieval"]
+        assert resumed["failed"] == 1
+        assert resumed["failed_by"] == {"infer": {"context_overflow": 1}}
 
 
 class TestTaskHandled:

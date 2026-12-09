@@ -393,6 +393,7 @@ def task_resume_plan(
                 inputs.recipe, inputs.stated_serving, inputs.checkpoint_numerics
             ),
             parsers=served_parsers(inputs.recipe, inputs.stated_serving),
+            applied=task.applied_request_args(),
         ),
         **grading,
     }

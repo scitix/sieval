@@ -715,6 +715,36 @@ class TestRequestKey:
             != self._identity(model, change)["request_key"]
         )
 
+    def test_what_a_task_applies_changes_the_key_not_the_digest(self):
+        """#309: two budgets a task applies from its own args differ in the key;
+        resume, which compares the digest, is unaffected."""
+        model = MockChatModel(temperature=0.6)
+        plain = self._identity(model)
+        small = self._identity(model, applied={"max_tokens": 4096})
+        large = self._identity(model, applied={"max_tokens": 32768})
+        assert plain["digest"] == small["digest"] == large["digest"]
+        assert (
+            len({plain["request_key"], small["request_key"], large["request_key"]}) == 3
+        )
+        # Nothing applied keeps the key every earlier directory recorded.
+        assert self._identity(model, applied={})["request_key"] == plain["request_key"]
+        assert large["request_key"] == request_key(
+            model=model, task_args={"n": 8}, applied={"max_tokens": 32768}
+        )
+
+    def test_a_transport_argument_a_task_applies_is_dropped(self):
+        """``applied`` drops what the model's own params drop, so a task
+        reporting a timeout keeps the key its requests share."""
+        model = MockChatModel(temperature=0.6)
+        plain = self._identity(model)["request_key"]
+        assert self._identity(model, applied={"timeout": 30})["request_key"] == plain
+        assert (
+            self._identity(model, applied={"max_tokens": 4096, "stream": True})[
+                "request_key"
+            ]
+            == self._identity(model, applied={"max_tokens": 4096})["request_key"]
+        )
+
 
 class TestNumericsInTheInferenceIdentity:
     KEYS = {"deterministic": False, "max_iterations": None, "max_retries": None}

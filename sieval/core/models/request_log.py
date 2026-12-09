@@ -37,9 +37,12 @@ from sieval.core.types import JSONValue
 
 from ._legacy_bridge import ModelCallMeta
 from ._shared import thaw_json_mapping
-from .ir import UsageStats
+from .ir import Response, UsageStats, is_filtered_finish_reason
 from .overflow import CONTEXT_OVERFLOW, context_overflow_message
 from .subject import EvalSubject, SubjectMeta
+
+#: Outcome of a 2xx attempt whose every choice a provider's filter withheld.
+CONTENT_FILTERED = "content_filtered"
 
 #: Headers a provider may name its request id under, in lookup order.
 REQUEST_ID_HEADERS = ("x-request-id", "request-id", "x-amzn-requestid")
@@ -206,7 +209,7 @@ class _Attempt:
     on_end: Callable[[], None] | None = field(default=None, repr=False)
 
     def ok(self) -> bool:
-        return self.outcome == "2xx" and self.error is None
+        return self.outcome in ("2xx", CONTENT_FILTERED) and self.error is None
 
     def end(self) -> None:
         """Stamp the end once, and leave the connection's in-flight count."""
@@ -279,6 +282,25 @@ class CallScope:
         attempt.outcome = CONTEXT_OVERFLOW
         if attempt.error is None:
             attempt.error = f"exception::{type(exc).__name__}"
+
+    def mark_content_filtered(self, response: Response) -> None:
+        """Label the last attempt when a filter withheld every choice of *response*.
+
+        A filtered reply arrives as a 2xx carrying no answer, and retrying it does
+        not help, so it counts under its own outcome rather than ``2xx``. Its
+        status and usage stay recorded. One answered choice of ``n`` keeps
+        ``2xx``. See :func:`~sieval.core.models.ir.is_filtered_finish_reason`.
+        """
+
+        reasons = response.finish_reasons
+        if not self.attempts or not reasons:
+            return
+        attempt = self.attempts[-1]
+        if attempt.outcome != "2xx":
+            return
+        sources = response.finish_reason_sources or (None,) * len(reasons)
+        if all(map(is_filtered_finish_reason, reasons, sources)):
+            attempt.outcome = CONTENT_FILTERED
 
     def admitted(self) -> None:
         """Mark the call through every limiter; the wait is ``queue_s``."""
@@ -566,7 +588,8 @@ def status_outcome(status: int) -> str:
     """``2xx``, an error status as itself (``"401"``), else ``other``.
 
     A refused over-long prompt becomes ``context_overflow`` when its call ends
-    (``CallScope.mark_context_overflow``).
+    (``CallScope.mark_context_overflow``), and a filtered 2xx reply
+    ``content_filtered`` once parsed (``CallScope.mark_content_filtered``).
     """
 
     if 200 <= status < 300:

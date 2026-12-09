@@ -14,6 +14,7 @@ import httpx
 import openai
 import orjson
 import pytest
+from loguru import logger
 
 from sieval import __version__
 from sieval.core.datasets.meta import (
@@ -29,6 +30,7 @@ from sieval.core.runners.runner import (
     ResultDirExistsError,
     TaskRunner,
     UnreadableIntervalError,
+    _failed_by,
     gate_resume_version,
     read_run_version,
     run_started,
@@ -53,6 +55,7 @@ from sieval.core.tasks.meta import (
 from sieval.core.tasks.requests import TaskRequestLog
 from sieval.core.tasks.run_meta import RESULT_SCHEMA_VERSION
 from sieval.core.tasks.task import Task
+from sieval.core.utils import logging as logging_mod
 from tests.conftest import (
     MockAlwaysFailModel,
     MockChatModel,
@@ -2063,6 +2066,43 @@ class TestRunnerInternalBranches:
         assert new_ctx.error_msg == "boom"
 
     @pytest.mark.anyio
+    async def test_the_failure_line_names_the_recorded_reason(
+        self, tmp_path, monkeypatch
+    ):
+        """#304: the line names the reason; the traceback follows it."""
+        dataset = MockDataset([{"question": "q", "answer": "a"}])
+        model = MockChatModel(answers={"q": "a"})
+        task = MockTask(dataset=dataset, model=model, name="internal_stage_log")
+        runner = TaskRunner(task, make_config(tmp_path))
+        ctx = task.make_context(0, {"question": "q", "answer": "a"})
+
+        async def _feedback(_post, _ctx):
+            raise RuntimeError("judge reply did not parse\nraw: <garbage>")
+
+        monkeypatch.setattr(task, "feedback", _feedback)
+
+        records: list[str] = []
+        # The production format, so a regression in `_format` fails here too.
+        sink_id = logger.add(records.append, format=logging_mod._format, level="ERROR")
+        try:
+            send, recv = anyio.create_memory_object_stream[TaskContext](1)
+            async with send, recv:
+                await runner._execute_stage_logic(ctx, send, TaskAction.FEEDBACK)
+                new_ctx = await recv.receive()
+        finally:
+            logger.remove(sink_id)
+
+        assert new_ctx.error_msg == "judge reply did not parse\nraw: <garbage>"
+        [line] = records
+        first, _, rest = line.partition("\n")
+        assert first.endswith(
+            f"Stage {TaskAction.FEEDBACK} failed for 0: "
+            "exception::RuntimeError: judge reply did not parse"
+        )
+        assert "Traceback (most recent call last)" in rest
+        assert "RuntimeError: judge reply did not parse" in rest
+
+    @pytest.mark.anyio
     async def test_a_non_retriable_error_records_the_reason_the_loader_honours(
         self, tmp_path, monkeypatch
     ):
@@ -2316,9 +2356,137 @@ class TestRunnerAnomalyReporting:
             "total": 3,
             "final": 3,
             "failed": 0,
+            "failed_by": {},
             "anomalies": 0,
             "context_overflow": 0,
             "budget_clamped": 0,
+        }
+
+
+class _StagedFailureTask(MockTask):
+    """Fails each sample in the stage its ``fail`` field names."""
+
+    async def preprocess(self, raw, ctx):
+        if raw.get("fail") == "preprocess":
+            raise ValueError("bad sample")
+        return await super().preprocess(raw, ctx)
+
+    async def feedback(self, post, ctx):
+        if ctx.raw_sample.get("fail") == "feedback":
+            raise NonRetriableSampleError("grader reply did not parse")
+        if ctx.raw_sample.get("fail") == "feedback_late" and ctx.iteration == 1:
+            raise RuntimeError("second pass")
+        if ctx.raw_sample.get("fail") == "feedback_late":
+            return False, {"correct": False, "predicted": post}
+        return await super().feedback(post, ctx)
+
+
+def _report_counts(runner: TaskRunner) -> dict:
+    return orjson.loads((runner.root_dir / "report.json").read_bytes())["sieval"]
+
+
+class TestFailedBy:
+    """``report.json`` ``sieval.failed_by``: failed samples by stage and reason."""
+
+    @pytest.mark.anyio
+    async def test_failures_are_keyed_by_stage_then_reason(self, tmp_path):
+        samples = [
+            {"question": "q0", "answer": "a", "fail": "preprocess"},
+            {"question": "q1", "answer": "a", "fail": "feedback"},
+            {"question": "q2", "answer": "a", "fail": "feedback"},
+            {"question": "q3", "answer": "a", "fail": "feedback_late"},
+            {"question": "q4", "answer": "a"},
+        ]
+        model = MockChatModel(answers={f"q{i}": "a" for i in range(5)})
+        task = _StagedFailureTask(
+            dataset=MockDataset(samples), model=model, name="failed_by_stages"
+        )
+        runner = TaskRunner(task, make_config(tmp_path, max_iterations=3))
+
+        await runner.arun()
+
+        counts = _report_counts(runner)
+        assert counts["failed"] == 4
+        # The sample that failed on its second iteration counts once.
+        assert counts["failed_by"] == {
+            "feedback": {"exception::RuntimeError": 1, NON_RETRIABLE_REASON: 2},
+            "preprocess": {"exception::ValueError": 1},
+        }
+        assert sum(n for r in counts["failed_by"].values() for n in r.values()) == 4
+
+    @pytest.mark.anyio
+    async def test_a_limit_the_runner_imposes_has_no_stage(self, tmp_path):
+        task = MockIterativeTask(
+            dataset=MockDataset(),
+            model=MockChatModel(answers=DEFAULT_ANSWERS),
+            name="failed_by_iteration_limit",
+        )
+        runner = TaskRunner(task, make_config(tmp_path, max_iterations=1))
+
+        await runner.arun()
+
+        assert _report_counts(runner)["failed_by"] == {"runner": {"iteration_limit": 3}}
+
+    @pytest.mark.anyio
+    async def test_a_resume_counts_what_is_failed_now(self, tmp_path):
+        result_dir = str(tmp_path / "failed_by_resume")
+        first = TaskRunner(
+            MockTask(
+                dataset=MockDataset(),
+                model=MockAlwaysFailModel(),
+                name="failed_by_resume",
+            ),
+            make_config(tmp_path, result_dir=result_dir, max_retries=0),
+        )
+        await first.arun()
+        [infer] = _report_counts(first)["failed_by"]["infer"].values()
+        assert infer == 3
+
+        second = TaskRunner(
+            MockTask(
+                dataset=MockDataset(),
+                model=MockChatModel(answers=DEFAULT_ANSWERS),
+                name="failed_by_resume",
+            ),
+            make_config(tmp_path, result_dir=result_dir, resume=True, max_retries=0),
+        )
+        await second.arun()
+
+        assert _report_counts(second)["failed_by"] == {"runner": {"retry_limit": 3}}
+
+    @pytest.mark.anyio
+    async def test_a_resume_keeps_the_recorded_reason_of_a_terminal_failure(
+        self, tmp_path
+    ):
+        result_dir = str(tmp_path / "failed_by_kept")
+        samples = [
+            {"question": "q0", "answer": "a", "fail": "feedback"},
+            {"question": "q1", "answer": "a"},
+        ]
+        for resume in (False, True):
+            runner = TaskRunner(
+                _StagedFailureTask(
+                    dataset=MockDataset(samples),
+                    model=MockChatModel(answers={"q0": "a", "q1": "a"}),
+                    name="failed_by_kept",
+                ),
+                make_config(tmp_path, result_dir=result_dir, resume=resume),
+            )
+            await runner.arun()
+
+            assert _report_counts(runner)["failed_by"] == {
+                "feedback": {NON_RETRIABLE_REASON: 1}
+            }
+
+    def test_a_failure_recorded_without_a_reason_is_unknown(self):
+        ctx = TaskContext(sample_id=0, raw_sample=None)
+        fails = [
+            replace(ctx, stage=TaskStage.FAILED, error_action=TaskAction.INFER),
+            replace(ctx, stage=TaskStage.FAILED),
+        ]
+        assert _failed_by(fails) == {
+            "infer": {"unknown": 1},
+            "runner": {"unknown": 1},
         }
 
 

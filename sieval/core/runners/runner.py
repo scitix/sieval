@@ -192,11 +192,18 @@ class SievalCounts(TypedDict):
     window sent with less than the task's declared ceiling
     (:mod:`sieval.core.models.budget`); a task that declares no budget counts
     none. A fast resume needs ``total == final`` and ``failed == 0``.
+
+    ``failed_by`` breaks ``failed`` down by the stage a sample failed in, then
+    its last recorded ``error_reason``; the counts sum to ``failed``. A sample
+    the runner stopped at ``retry_limit`` kept no reason -- the rollback before
+    each retry clears it -- so it says only that the retries ran out; the
+    attempts that failed are still in ``failed/*.idx``. See :func:`_failed_by`.
     """
 
     total: int
     final: int
     failed: int
+    failed_by: dict[str, dict[str, int]]
     anomalies: int
     context_overflow: int
     budget_clamped: int
@@ -228,6 +235,30 @@ def _overflowed(ctx: TaskContext) -> bool:
     return bool(detect_context_overflow(ctx))
 
 
+#: ``failed_by`` key of a sample the runner failed outside any stage, at
+#: ``iteration_limit`` or ``retry_limit``.
+FAILED_BY_RUNNER = "runner"
+
+#: ``failed_by`` reason of a failed sample recorded without one.
+FAILED_BY_UNKNOWN = "unknown"
+
+
+def _failed_by(fails: list[TaskContext]) -> dict[str, dict[str, int]]:
+    """``{stage: {error_reason: count}}`` over *fails*, sorted.
+
+    The stage is the ``error_action`` the sample failed in; a sample with none
+    is under :data:`FAILED_BY_RUNNER`. Reasons are the recorded vocabulary, so
+    no free text from ``error_msg`` gets in.
+    """
+    found: dict[str, dict[str, int]] = defaultdict(lambda: defaultdict(int))
+    for ctx in fails:
+        stage = ctx.error_action.value if ctx.error_action else FAILED_BY_RUNNER
+        found[stage][ctx.error_reason or FAILED_BY_UNKNOWN] += 1
+    return {
+        stage: dict(sorted(reasons.items())) for stage, reasons in sorted(found.items())
+    }
+
+
 def _counts(
     total: int,
     finals: list[TaskContext],
@@ -239,6 +270,7 @@ def _counts(
         "total": total,
         "final": len(finals),
         "failed": len(fails),
+        "failed_by": _failed_by(fails),
         "anomalies": sum(
             1 for sid, its in anomalies.items() if sid in final_ids and its
         ),
@@ -1811,10 +1843,6 @@ class TaskRunner:
                         new_ctx = _run_stage(TaskStage.FEEDBACK, fb, finalize=finalize)
 
         except Exception as e:
-            # The loss itself is reported once, by the CLI.
-            logger.opt(exception=not isinstance(e, EngineDiedError)).error(
-                "Stage {} failed for {}", action, ctx.sample_id
-            )
             # A task raising `NonRetriableSampleError` has declared the outcome
             # deterministic in this sample's own input, so it earns the one reason
             # the loader will not roll back.
@@ -1830,7 +1858,18 @@ class TaskRunner:
                 reason = NON_RETRIABLE_REASON
             else:
                 reason = f"exception::{e.__class__.__name__}"
-            new_ctx = ctx.to_failed(action, reason, _failure_message(e))
+            message = _failure_message(e)
+            # The loss itself is reported once, by the CLI. This line names the
+            # recorded reason, so the log alone tells one failure from another.
+            first_line = message.partition("\n")[0]
+            logger.opt(exception=not isinstance(e, EngineDiedError)).error(
+                "Stage {} failed for {}: {}{}",
+                action,
+                ctx.sample_id,
+                reason,
+                f": {first_line}" if first_line else "",
+            )
+            new_ctx = ctx.to_failed(action, reason, message)
 
         # Outside the handler above: a failed `meta.json` write fails the task,
         # not this sample.
@@ -3012,6 +3051,7 @@ class TaskRunner:
                     self._checkpoint_numerics,
                 ),
                 parsers=served_parsers(self._inference_recipe, self._stated_serving),
+                applied=self._task.applied_request_args(),
             )
         except (TypeError, ValueError, AttributeError) as exc:
             logger.warning("Inference identity unavailable: {}", exc)
@@ -3021,7 +3061,11 @@ class TaskRunner:
         """This task's :func:`request_key`, computed with no engine; ``None``
         when the model's arguments cannot be read."""
         try:
-            return request_key(model=self._subject, task_args=self._inference_args())
+            return request_key(
+                model=self._subject,
+                task_args=self._inference_args(),
+                applied=self._task.applied_request_args(),
+            )
         except (TypeError, ValueError, AttributeError) as exc:
             logger.warning("Request key unavailable: {}", exc)
             return None

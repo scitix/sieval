@@ -38,10 +38,14 @@ _USER_FORMAT = "{message}"
 
 
 def _format(record: "Record") -> str:
-    """Format by level: USER → plain message, others → loguru default."""
+    """Format by level: USER → plain message, others → loguru default.
+
+    A callable format must name ``{exception}`` itself: loguru appends it only
+    to a string format. It renders empty when no traceback was asked for.
+    """
     if record["level"].name == "USER":
-        return _USER_FORMAT + "\n"
-    return _LOGURU_FORMAT + "\n"
+        return _USER_FORMAT + "\n{exception}"
+    return _LOGURU_FORMAT + "\n{exception}"
 
 
 def _make_tty_sink(stderr: TextIO) -> Callable[["Message"], None]:
@@ -102,6 +106,10 @@ def configure_logging(verbose: bool = False) -> None:
             format=_format,
             colorize=True,
             level=log_level,
+            # Sink-level, not ``opt()``: a traceback must not render frame
+            # locals, which hold the sample's prompt and model output.
+            diagnose=False,
+            backtrace=False,
         )
     else:
         _sink_id = logger.add(
@@ -109,6 +117,8 @@ def configure_logging(verbose: bool = False) -> None:
             format=_format,
             colorize=False,
             level=log_level,
+            diagnose=False,
+            backtrace=False,
         )
         try:
             import datasets
