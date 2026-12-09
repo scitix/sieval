@@ -191,7 +191,7 @@ _PROVENANCE_SEMANTIC_CHECK_FIELDS = frozenset({"capability", "stage", "verifier"
 
 def _no_room_message(prompt_tokens: int, sizing: WindowSizing) -> str:
     """The refusal of a prompt that leaves its request no room to answer."""
-    reserve = f" and a reserve of {sizing.reserve}" if sizing.reserve else ""
+    reserve = f" with a reserve of {sizing.reserve}" if sizing.reserve else ""
     return (
         f"The prompt is {prompt_tokens} tokens, which{reserve} leaves no room "
         f"to answer in the served context window of {sizing.window} tokens"

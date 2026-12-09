@@ -26,6 +26,7 @@ from sieval.cli.serving import (
 )
 from sieval.cli.session import arun_session
 from sieval.core.models.budget import OutputBudget
+from sieval.core.models.requirements import TaskRequirements
 from sieval.core.tasks.loader import TaskLoader
 from tests.integration.test_api_key_env import CANDIDATE_HOST, _Wire
 from tests.integration.test_api_key_env import wire as wire  # noqa: F401 -- fixture
@@ -78,6 +79,12 @@ class MalformedBudgetTask(BudgetTask):
     @classmethod
     def output_budget_for(cls, context):
         return {"max_tokens": CEILING}
+
+
+class FloorTask(BudgetTask):
+    """Needs a window far above its ceiling, as a long-context task would."""
+
+    requires = TaskRequirements(min_context=8192)
 
 
 class _Engine:
@@ -305,4 +312,12 @@ class TestFitCheck:
     def test_a_hook_returning_another_shape_is_refused(self, tmp_path: Path) -> None:
         config = self._config(tmp_path, "MalformedBudgetTask", "sglang")
         with pytest.raises(TypeError, match="must return an OutputBudget or None"):
+            check_context_fits(config, None)
+
+    def test_a_budget_never_lowers_the_tasks_min_context(self, tmp_path: Path) -> None:
+        """A sizing budget does not make a long-context task fit a small window."""
+        config = self._config(tmp_path, "FloorTask", "sglang")
+        with pytest.raises(
+            ServingShortfallError, match=r"needs 8192 tokens \(its min_context\)"
+        ):
             check_context_fits(config, None)

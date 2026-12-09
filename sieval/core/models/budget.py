@@ -15,11 +15,11 @@ larger one is refused before the run (``sieval.cli.serving``).
   engine that renders the prompt the way it serves it can answer
   (:data:`COUNTING_ENGINES`); anything else is unknown, and nothing is sized.
 * A request the window cut below its ceiling records it on its output
-  (``ModelOutput.budget``), so the runner counts it and an anomaly rule flags the
-  rollouts it truncated.
+  (``ModelOutput.budget``), so the runner counts it and an anomaly rule flags
+  the rollouts it truncated.
 * A refusal of a request whose prompt fit is :class:`BudgetOverflowError`, a
-  failed sample, not a blank answer: it says nothing about the model. Decided by
-  the counts when known, else by the server's wording
+  failed sample rather than a blank answer: it says nothing about the model.
+  Decided by the counts when known, else by the server's wording
   (:func:`is_budget_overflow_text`).
 
 AI-Generated Code - Claude Opus 5.5 (Anthropic)
@@ -54,11 +54,10 @@ _NO_ROUTE = frozenset({404, 405})
 _CHAT_PROMPT_KEYS = ("messages", "tools", "tool_choice", "reasoning_effort")
 
 #: Lowercase fragments of a refusal that names the requested completion, so the
-#: prompt fit and the budget pushed it over. SGLang: "Requested token count
-#: exceeds the model's maximum context length of M tokens. You requested a total
-#: of T tokens: P tokens from the input messages and C tokens for the
-#: completion." vLLM: "However, you requested T tokens (P in the messages, C in
-#: the completion)" and "'max_tokens' or 'max_completion_tokens' is too large".
+#: prompt fit and the budget pushed it over. SGLang: "You requested a total of
+#: T tokens: P tokens from the input messages and C tokens for the completion."
+#: vLLM: "you requested T tokens (P in the messages, C in the completion)",
+#: and "'max_tokens' or 'max_completion_tokens' is too large".
 _BUDGET_MARKERS = (
     "requested token count exceeds",
     "tokens for the completion",
@@ -174,15 +173,22 @@ def is_budget_overflow_text(text: str) -> bool:
 def tokenize_body(body: Mapping[str, Any], model: str | None) -> dict[str, Any] | None:
     """The ``/tokenize`` body counting *body*'s prompt, or ``None``.
 
-    *body* is a prepared Chat Completions or Completions body. A chat prompt is
-    rendered by the engine with the template options the request carries; a
-    completion prompt is a string. Anything else is not counted.
+    *body* is a prepared request: Chat Completions, Completions, or SGLang's
+    native ``/generate`` body (``text``). A chat prompt is rendered by the
+    engine with the template options the request carries; a completion or
+    native prompt is a string. Anything else is not counted.
     """
     request: dict[str, Any] = {}
     if model is not None:
         request["model"] = model
     messages = body.get("messages")
     prompt = body.get("prompt")
+    text = body.get("text")
+    if isinstance(text, str):
+        # Native /generate: SGLang tokenizes ``text`` with special tokens,
+        # as its /tokenize does for a ``prompt`` (add_special_tokens=True).
+        request["prompt"] = text
+        return request
     if isinstance(messages, list):
         for key in _CHAT_PROMPT_KEYS:
             if body.get(key) is not None:

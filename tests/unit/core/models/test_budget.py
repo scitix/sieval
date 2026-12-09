@@ -122,6 +122,12 @@ class TestTokenizeBody:
     def test_a_completion_body_sends_its_prompt(self):
         assert tokenize_body({"prompt": "x", "max_tokens": 9}, None) == {"prompt": "x"}
 
+    def test_a_native_body_sends_its_text_as_the_prompt(self):
+        """SGLang's /generate body; its /tokenize encodes a prompt the same way."""
+        assert tokenize_body({"text": "x", "sampling_params": {}}, None) == {
+            "prompt": "x"
+        }
+
     def test_anything_else_is_not_counted(self):
         assert tokenize_body({"prompt": [1, 2]}, "m") is None
 

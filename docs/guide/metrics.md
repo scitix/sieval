@@ -70,23 +70,21 @@ task that measures its own prompt calls `model.context_overflow_output(...)`
 to record the overflow without sending it.
 
 **Output budget.** A task whose `max_tokens` ceiling lives in its own `args`
-declares it by overriding the classmethod `output_budget_for(context)` to
-return `OutputBudget(max_tokens=..., reserve=...)`
-(`sieval.core.models.budget`). Each request of the model under test then asks
-for up to the ceiling, never more than the served window leaves after the
-prompt and the reserve: `min(max_tokens, window - prompt_tokens - reserve)`.
-The window is the one the model is served at (its serving plan's, or an
-endpoint's `context_limit`), never the task's. The prompt is counted by the
-engine's `/tokenize`, so an engine that can count (SGLang 0.5.17 and later,
-vLLM; an endpoint states it with `engine`) is required; without a count the
-request carries its ceiling unsized. Every sized output records `budget`
-(`max_tokens`, `sent`, `prompt_tokens`, `window`, `reserve`) on its model
-call:
+declares it by overriding `output_budget_for(context)` to return
+`OutputBudget(max_tokens=..., reserve=...)` (`sieval.core.models.budget`). Each
+request of the model under test then asks for up to the ceiling, never more
+than the served window leaves after the prompt and the reserve:
+`min(max_tokens, window - prompt_tokens - reserve)`. The window is the one the
+model is served at (its serving plan's, or an endpoint's `context_limit`),
+never the task's. The prompt is counted by the engine's `/tokenize`, so an
+engine that can count (SGLang 0.5.17 and later, vLLM; an endpoint states it
+with `engine`) is required; without a count the request carries its ceiling
+unsized. Every sized output records `budget` (`max_tokens`, `sent`,
+`prompt_tokens`, `window`, `reserve`) on its model call:
 
 - A request the window cut below the ceiling counts the sample in
   `sieval.budget_clamped`; one that also stopped at that smaller budget
-  (`length`) is flagged by the `budget_truncated` anomaly rule, since the
-  window, not the model, ended it.
+  (`length`) is flagged by the `budget_truncated` anomaly rule.
 - A prompt that with the reserve leaves no room is `context_overflow`, decided
   from the count and never sent.
 - A refusal of a request whose prompt fit fails the sample as
@@ -97,10 +95,10 @@ call:
 
 The budget is in the inference identity and in `request_key`, so declaring or
 changing one refuses a resume at `inference`. A task that declares none is
-unchanged. Before the run, the fit check refuses a task whose `OutputBudget.window`
-(a window it assumed) exceeds the served one, and accepts a ceiling at or above
-the window when the engine can count; the dry-run reports each declared
-budget with its served window and the `largest` budget a request can get.
+unchanged. The fit check refuses an `OutputBudget.window` larger than the
+served one, never lowers a task's `min_context`, and accepts a ceiling at or
+above the window when the engine can count; the dry-run reports each budget
+with its served window and the `largest` a request can get.
 
 When a refusal escapes a task's `infer`, the runner calls `infer` again for
 that sample with refusals converted. The model calls the first pass made are

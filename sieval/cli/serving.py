@@ -98,6 +98,10 @@ class ContextNeed:
     #: The task's declared output budget, when its ``max_tokens`` is one:
     #: *tokens* is then its ceiling plus reserve.
     budget: OutputBudget | None = None
+    #: The window the task needs whatever its budget says: its ``min_context``.
+    #: A budget sizes each request, so it never lowers this floor; :func:`fits`
+    #: checks both.
+    floor: int = 0
 
 
 def fits(need: ContextNeed, window: int, *, sized: bool = True) -> bool:
@@ -111,7 +115,7 @@ def fits(need: ContextNeed, window: int, *, sized: bool = True) -> bool:
     count a prompt, it is the plain ``max_tokens`` it sends.
     """
     if need.budget is not None and sized:
-        return need.budget.reserve + 1 < window
+        return need.floor <= window and need.budget.reserve + 1 < window
     if need.source == "max_tokens":
         return need.tokens < window
     return need.tokens <= window
@@ -300,9 +304,11 @@ def parse_model_context(name: str, config: Mapping[str, Any]) -> ModelContext:
 def task_context_needs(config: Mapping[str, Any]) -> dict[str, ContextNeed]:
     """The context window each task needs, by task name.
 
-    ``min_context`` wins when set, else the stricter of a declared need and the
-    effective ``max_tokens``: the task's declared output budget
-    (``output_budget_for``) when it has one. A task with none is left out.
+    ``min_context`` is a floor. Elsewhere the stricter of a declared need and
+    the effective ``max_tokens`` wins; a task with a declared output budget
+    (``output_budget_for``) needs its ceiling plus reserve, but the budget
+    sizes each request, so it never lowers the floor. A task with none is left
+    out.
     """
     models = validate_named_config_map("models", config.get("models", {}))
     tasks = validate_named_config_map("tasks", config.get("tasks", {}))
@@ -314,22 +320,30 @@ def task_context_needs(config: Mapping[str, Any]) -> dict[str, ContextNeed]:
             task_config.get("min_context"), f"Task '{task_name}' min_context"
         )
         if override is not None:
-            needs[task_name] = ContextNeed(root, override, "min_context")
-            continue
-        candidates: list[ContextNeed] = []
-        if requirements.min_context is not None:
-            candidates.append(ContextNeed(root, requirements.min_context, "requires"))
+            floor = override
+        elif requirements.min_context is not None:
+            floor = requirements.min_context
+        else:
+            floor = 0
         budget = budgets.get(task_name)
         if budget is not None:
-            candidates.append(
-                ContextNeed(
-                    root, budget.max_tokens + budget.reserve, "max_tokens", budget
-                )
+            needs[task_name] = ContextNeed(
+                root,
+                max(budget.max_tokens + budget.reserve, floor),
+                "max_tokens",
+                budget,
+                floor,
             )
-        else:
-            max_tokens = _effective_max_tokens(task_name, task_config, models)
-            if max_tokens is not None:
-                candidates.append(ContextNeed(root, max_tokens, "max_tokens"))
+            continue
+        candidates: list[ContextNeed] = []
+        if override is not None:
+            needs[task_name] = ContextNeed(root, override, "min_context")
+            continue
+        if requirements.min_context is not None:
+            candidates.append(ContextNeed(root, requirements.min_context, "requires"))
+        max_tokens = _effective_max_tokens(task_name, task_config, models)
+        if max_tokens is not None:
+            candidates.append(ContextNeed(root, max_tokens, "max_tokens"))
         if candidates:
             needs[task_name] = max(candidates, key=_least_window)
     return needs
@@ -520,6 +534,10 @@ def _prompt_room_warning(task: str, need: ContextNeed, window: int) -> str | Non
 
 
 def _short_of_room(need: ContextNeed, window: int) -> bool:
+    if need.budget is not None:
+        # A budget task's prompt length is per sample, so only its own floor
+        # can call the window tight.
+        return need.floor > 0 and window - need.floor < PROMPT_HEADROOM
     return need.source == "max_tokens" and window - need.tokens < PROMPT_HEADROOM
 
 
@@ -864,7 +882,9 @@ def _shortfall(
     task: str, need: ContextNeed, window: int, limit: str, *, sized: bool = True
 ) -> str:
     """One refused task: what :func:`fits` checked at *window*, and *limit*."""
-    if need.budget is not None:
+    if need.budget is not None and need.floor and not need.floor <= window:
+        checked = f"needs {need.floor} tokens ({_SOURCES['min_context']})"
+    elif need.budget is not None:
         checked = (
             f"max_tokens {need.budget.max_tokens} with a reserve of "
             f"{need.budget.reserve} leaves no room for the prompt at window {window}"
