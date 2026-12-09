@@ -534,10 +534,6 @@ def _prompt_room_warning(task: str, need: ContextNeed, window: int) -> str | Non
 
 
 def _short_of_room(need: ContextNeed, window: int) -> bool:
-    if need.budget is not None:
-        # A budget task's prompt length is per sample, so only its own floor
-        # can call the window tight.
-        return need.floor > 0 and window - need.floor < PROMPT_HEADROOM
     return need.source == "max_tokens" and window - need.tokens < PROMPT_HEADROOM
 
 
