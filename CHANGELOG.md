@@ -9,13 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
-- **`report.json` says why samples failed (#305).** The `sieval` block gains `failed_by`, the `failed` samples counted by the stage they failed in and then their recorded `error_reason` (`{"feedback": {"exception::UngradedSample": 3}}`). The counts sum to `failed`; a limit the runner imposes (`iteration_limit`, `retry_limit`) is under `runner`. A caller no longer parses `failed/*.idx` to tell a grader rejecting replies from a crash. Additive: `RESULT_SCHEMA_VERSION` stays 1, no resume reads it, and older reports simply lack the key.
+- **`report.json` says why samples failed (#305).** The `sieval` block gains `failed_by`: the `failed` samples counted by stage, then recorded `error_reason` (`{"feedback": {"exception::UngradedSample": 3}}`). Counts sum to `failed`; `iteration_limit` / `retry_limit` are under `runner`, and `retry_limit` does not record what the retries failed with (the rollback clears it). Additive: `RESULT_SCHEMA_VERSION` stays 1, no resume reads it, older reports lack the key. See `docs/guide/metrics.md`.
 - **`EvalSubject` for tasks that evaluate a system outside `Model` (#299).** A plugin declares `requires_model = False`, provides its subject's identity and serving facts, and records external calls with `subject_call()` and `RecordingAsyncClient`. No placeholder model is needed. A helper `Model` bound beside the subject is part of the inference identity. Existing `Model` task identities are unchanged. See `docs/guide/eval-subjects.md`.
 - **`api_base_env` for inline judge endpoints (#298).** An inline `grader` / `extractor` may name the variable holding its URL, top level or in `args`. Conflicts and an unset or empty variable are refused at plan time. The resolved URL is the binding identity, so a literal `api_base` with the same URL resumes the same outputs; call records add `api_base_env`.
 
 ### Changed
 
-- **A filtered reply is its own request outcome (#305).** In `requests.jsonl` and the request summaries (`profile.json`, `report.json` `sieval.requests`, `meta.json` `runs[].requests`), a 2xx response whose every choice the provider's filter withheld (finish reason `content_filter`, Anthropic's `refusal`, a Gemini candidate policy stop such as `SAFETY`, or a blocked prompt) counts under outcome `content_filtered` instead of `2xx`. It keeps its status and usage. Readers that took `2xx` as "answered" now see filtered calls apart; to count every 2xx, add the two. Calls recorded through `subject_call()` are not classified. `RESULT_SCHEMA_VERSION` stays 1: no resume reads these counts.
+- **A filtered reply is its own request outcome (#305).** In `requests.jsonl` and every request summary, a 2xx response whose every choice the provider's filter withheld (`content_filter`, Anthropic's `refusal`, a Gemini policy stop such as `SAFETY`, or a blocked prompt) counts under `content_filtered` instead of `2xx`. Status and usage stay recorded. To count every 2xx, add the two. `subject_call()` attempts are not classified. `RESULT_SCHEMA_VERSION` stays 1: no resume reads these counts.
 
 ## [0.17.0] - 2026-11-14
 

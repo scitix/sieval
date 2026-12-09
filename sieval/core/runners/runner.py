@@ -179,8 +179,10 @@ class SievalCounts(TypedDict):
     "fail"``. A fast resume needs ``total == final`` and ``failed == 0``.
 
     ``failed_by`` breaks ``failed`` down by the stage a sample failed in, then
-    its recorded ``error_reason``; the counts sum to ``failed``. See
-    :func:`_failed_by`.
+    its last recorded ``error_reason``; the counts sum to ``failed``. A sample
+    the runner stopped at ``retry_limit`` kept no reason -- the rollback before
+    each retry clears it -- so it says only that the retries ran out; the
+    attempts that failed are still in ``failed/*.idx``. See :func:`_failed_by`.
     """
 
     total: int

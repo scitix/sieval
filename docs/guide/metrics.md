@@ -62,12 +62,14 @@ task directory's `failed/*.idx` holds. Its counts sum to `failed`, and it is
 
 A stage is `preprocess`, `infer`, `postprocess` or `feedback`. A sample the
 runner stopped rather than a stage, at `iteration_limit` or `retry_limit`, is
-under `runner`; `retry_limit` does not say which reason the retries kept
-hitting. A reason is `exception::<Class>`, `non_retriable`,
-`context_overflow`, `engine_died`, `engine_died_unsent`, `barrier_iteration`
-or one of the two limits, and `unknown` for a failure recorded without one. A
-resume counts the samples failed now, with the reason their last attempt
-recorded. Reports written before SiEval added it have no `failed_by`.
+under `runner`. `retry_limit` does not record what the retries failed with:
+rolling a sample back for a retry clears its reason, so the attempts that
+failed are in `failed/*.idx`, not here. A reason is `exception::<Class>`,
+`non_retriable`, `context_overflow`, `engine_died`, `engine_died_unsent`,
+`barrier_iteration` or one of the two limits, and `unknown` for a failure
+recorded without one. A resume counts the samples failed now, with the reason
+their last attempt recorded. Reports written before SiEval added it have no
+`failed_by`.
 
 **Context overflow.** A prompt longer than the subject model's context window
 is refused by the server, deterministically for that model: no retry or resume
