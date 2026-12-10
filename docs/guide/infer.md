@@ -36,26 +36,19 @@ sieval infer start /path/to/Qwen3-8B-Base --model-type gen
 
 ### Recipe matching
 
-With no `recipe` stated, the checkpoint's `config.json` picks one: the
-architecture names the family, a size label in the name (`Qwen3-8B`) or an
-estimate from its dimensions gives the total parameter count, and the recipe
-whose `size_range` holds that count is used. An `A3B`-style label is the active
-count of a MoE and is never read as the size.
+With no `recipe` stated, `config.json` picks one: the architecture names the
+family, and a name label (`Qwen3-8B`) or a dimension estimate gives the size.
+An `A3B` label is a MoE's active count, never its total.
 
 A checkpoint is MoE when its config names more than one routed expert
-(`num_experts`, `num_local_experts` or `n_routed_experts`), at the top level or
-under `text_config`, where multimodal checkpoints keep their language model. A
-MoE checkpoint matches only recipes declaring `moe: true`, a dense one only the
-others. A MoE recipe may bound the active count instead of the total
-(`active_range`), so a variant with more experts, such as a 160-expert A3B
-(37B total), still matches the A3B recipe. When no recipe of its kind covers
-the checkpoint, auto-selection fails, or proceeds with `overrides` alone and a
-warning.
+(`num_experts`, `num_local_experts`, `n_routed_experts`), top-level or under
+`text_config`. It matches only recipes of its own kind (`moe: true` or not); a
+MoE recipe may bound the active count (`active_range`) instead of the total, so
+a variant with more experts keeps the recipe and its parsers. With no recipe of
+its kind, auto-selection fails or proceeds on `overrides` alone and warns.
 
-A recipe's memory settings were measured on one checkpoint
-(`measured_weight_gb`). A heavier checkpoint is served with them and warned
-about: they are a starting point. Watch its first launch, and set the memory
-fraction in `overrides` if it runs out of memory.
+Memory settings are measured on one checkpoint (`measured_weight_gb`); a
+heavier one is served with them and warned. Watch its first launch.
 
 ### Model type and the capability layer
 

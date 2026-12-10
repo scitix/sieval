@@ -61,14 +61,11 @@ class ModelIdentity:
     param_billions: float  # approximate parameter count in billions
     dtype: str  # recommended dtype from config, e.g. "bfloat16"
     quantization: QuantizationInfo | None = None
-    # Mixture-of-experts, per extract_moe_info(). Recipe matching keeps MoE and
-    # dense checkpoints apart: param_billions counts every expert, so a MoE's
-    # total can land in a dense bucket of the same family (scitix/sieval#307).
+    # MoE, per extract_moe_info(). param_billions counts every expert, so the
+    # total alone can land in a dense bucket of the same family (#307).
     is_moe: bool = False
-    # A MoE's parameters used per token: every expert replaced by the ones it
-    # routes to. MoE recipes match on it, since a variant with more experts
-    # keeps its active count. None for a dense checkpoint, or when the config
-    # names no experts-per-token.
+    # A MoE's per-token parameters: each sparse layer counts only the experts a
+    # token routes to. None when dense or when the config names no top-k.
     active_param_billions: float | None = None
 
 
@@ -90,11 +87,9 @@ _EXPERTS_PER_TOKEN_KEYS = ("num_experts_per_tok", "num_experts_per_token")
 
 
 def language_config(config: dict[str, Any]) -> dict[str, Any]:
-    """The part of *config* that describes the language model.
-
-    A multimodal or wrapper checkpoint (Qwen3.5-MoE, GLM-5, DeepSeek-V4,
-    Kimi-K3) keeps its dimensions and experts under ``text_config``; reading
-    only the top level would call it dense and size it at zero.
+    """The language model's part of *config*: ``text_config`` when a multimodal
+    wrapper keeps it there, else *config* itself. Reading only the top level
+    would call such a checkpoint dense and size it at zero.
     """
     text = config.get("text_config")
     if isinstance(text, dict) and text.get("hidden_size"):
@@ -124,11 +119,10 @@ def _estimate_params_billions(config: dict, *, active: bool = False) -> float:
     Used as fallback when the size label cannot be extracted from the
     model name, and always for a MoE's active count.
 
-    MoE width: prefer ``moe_intermediate_size`` when present (Qwen3-MoE
-    style); fall back to ``intermediate_size`` (gpt-oss style). Shared
-    experts and leading dense layers (``first_k_dense_replace``) count too.
-    With *active*, a sparse layer counts only the experts a token routes to;
-    0.0 when the config names no experts-per-token.
+    MoE width: prefer ``moe_intermediate_size`` (Qwen3-MoE) over
+    ``intermediate_size`` (gpt-oss); shared experts and
+    ``first_k_dense_replace`` dense layers count. With *active*, a sparse
+    layer counts only the experts a token routes to; 0.0 without a top-k.
 
     Note: counts output embeddings even if tied (overestimates by ~0.4B
     for large-vocab models), but this doesn't affect bucket matching.
@@ -340,13 +334,9 @@ def extract_moe_info(config: dict[str, Any]) -> tuple[bool, int | None, int]:
     Returns:
         (is_moe, num_experts, num_layers)
 
-    ``num_local_experts`` is the standard HuggingFace key for MoE models
-    (Mixtral, gpt-oss). ``num_experts`` is Qwen-MoE's, ``n_routed_experts``
-    DeepSeek's and GLM's. A model with exactly 1 expert is not considered
-    MoE (degenerate case).
-    Read from :func:`language_config`, so a multimodal checkpoint's
-    ``text_config`` counts; DeepSeek and GLM name their experts
-    ``n_routed_experts``.
+    ``num_local_experts`` (Mixtral, gpt-oss), ``num_experts`` (Qwen-MoE) and
+    ``n_routed_experts`` (DeepSeek, GLM) all count; one expert is degenerate,
+    not MoE. Read through :func:`language_config`, so ``text_config`` counts.
     """
     config = language_config(config)
     num_layers = config.get("num_hidden_layers", 0)
