@@ -533,3 +533,31 @@ async def test_public_runtime_plan_none_keeps_legacy_inference_identity(
         assert (await runner.plan_run())["start"] == "reuse"
     finally:
         await model.aclose()
+
+
+def test_an_independent_subject_is_never_sized(tmp_path):
+    """#308: the served window sizes the bound Model, not a task-owned subject."""
+    from sieval.core.models.budget import OutputBudget, WindowSizing
+
+    dataset = MockDataset(samples=[{"question": "q"}])
+    budget = OutputBudget(max_tokens=8)
+    subject = TaskRunner(
+        _SetupSubjectTask(dataset),
+        make_config(tmp_path / "subject"),
+        context_limit=64,
+        output_budget=budget,
+    )
+    model = TaskRunner(
+        BenchmarkTask(dataset, MockChatModel()),
+        make_config(tmp_path / "model"),
+        context_limit=64,
+        output_budget=budget,
+    )
+    unknown = TaskRunner(
+        BenchmarkTask(dataset, MockChatModel()),
+        make_config(tmp_path / "unknown"),
+        output_budget=budget,
+    )
+    assert subject._sizing() is None
+    assert model._sizing() == WindowSizing(64, 0)
+    assert unknown._sizing() is None

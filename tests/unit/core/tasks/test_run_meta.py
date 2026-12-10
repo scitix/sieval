@@ -687,6 +687,24 @@ class TestRequestKey:
             != self._identity(base.with_args(**change))["request_key"]
         )
 
+    def test_a_declared_output_budget_changes_both(self):
+        """#308/#309: a ceiling the task keeps in its own args is still asked."""
+        from sieval.core.models.budget import OutputBudget
+        from sieval.core.tasks.run_meta import with_output_budget
+
+        model = MockChatModel(temperature=0.6)
+        none = self._identity(model, with_output_budget({"n": 8}, None))
+        small = self._identity(model, with_output_budget({"n": 8}, OutputBudget(8)))
+        large = self._identity(
+            model, with_output_budget({"n": 8}, OutputBudget(32768, 2000))
+        )
+        # A task that declares none keeps the digest it had.
+        assert none == self._identity(model)
+        assert len({none["digest"], small["digest"], large["digest"]}) == 3
+        assert (
+            len({none["request_key"], small["request_key"], large["request_key"]}) == 3
+        )
+
     @pytest.mark.parametrize(
         "change", [{"n": 16}, {"n": 8, "stop": ["\n\n"]}, {"n": 8, "logprobs": 5}]
     )

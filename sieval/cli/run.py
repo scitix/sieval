@@ -86,6 +86,7 @@ from sieval.cli.serving import (
     prompt_room_warnings,
     served_contexts,
     served_window,
+    task_budgets,
 )
 from sieval.cli.session import (
     config_resumes,
@@ -1165,7 +1166,8 @@ def _serving_json(
     unknown; a fit with little KV room appends the warning
     :func:`~sieval.infer.topology.memory.size_tp` logs to *warnings*, and a
     ``max_tokens`` task left little room for its prompt the one
-    :func:`~sieval.cli.serving.check_context_fits` logs.
+    :func:`~sieval.cli.serving.check_context_fits` logs. ``budgets`` holds
+    each declared output budget (:func:`~sieval.cli.serving.task_budgets`).
     """
     models = config.get("models") or {}
     engines: dict[str, dict[str, object]] = {}
@@ -1199,6 +1201,9 @@ def _serving_json(
             config, group.plan_dicts, frozenset(group.group.tasks), launched=True
         )
     )
+    budgets = task_budgets(
+        config, {task: window.window for task, window in group.group.windows.items()}
+    )
     return {
         "tasks": list(group.group.tasks),
         "windows": {
@@ -1207,6 +1212,8 @@ def _serving_json(
         "contexts": served_contexts(group.group.windows),
         "engines": engines,
         "needs_inference": None,
+        # Only when a task declares one, so other reports keep their shape.
+        **({"budgets": budgets} if budgets else {}),
     }
 
 

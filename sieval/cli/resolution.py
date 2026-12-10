@@ -30,6 +30,7 @@ from typing import Any, Literal, cast
 
 from loguru import logger
 
+from sieval.core.models.budget import OutputBudget
 from sieval.core.models.deployment import BINDING_RESOURCE_KEYS
 from sieval.core.models.dialect_registry import get_dialect_spec
 from sieval.core.models.requirements import (
@@ -974,6 +975,64 @@ def config_task_candidates(
             ),
         )
     return out
+
+
+def declared_output_budget(
+    task_name: str, task_class: type[Any], context: RequirementContext
+) -> OutputBudget | None:
+    """What *task_class*'s ``output_budget_for`` declares for this task."""
+    hook = (
+        getattr(task_class, "output_budget_for", None)
+        if isinstance(task_class, type)
+        else None
+    )
+    budget = hook(context) if callable(hook) else None
+    if budget is not None and not isinstance(budget, OutputBudget):
+        raise TypeError(
+            f"Task '{task_name}' ({task_class.__name__}).output_budget_for must "
+            f"return an OutputBudget or None, got {type(budget).__name__}"
+        )
+    return budget
+
+
+def config_output_budgets(config: Mapping[str, Any]) -> dict[str, OutputBudget]:
+    """The output budget each task declares (:func:`declared_output_budget`),
+    by task name; a task that declares none, or whose class or model does
+    not resolve, is left out."""
+
+    models = validate_named_config_map("models", config.get("models", {}))
+    tasks = validate_named_config_map("tasks", config.get("tasks", {}))
+    datasets = validate_named_config_map("datasets", config.get("datasets", {}))
+    bindings = {
+        name: _config_named_binding(name, _config_model_chain(name, models))
+        for name in models
+    }
+    budgets: dict[str, OutputBudget] = {}
+    for task_name, task_config in tasks.items():
+        class_spec = task_config.get("class")
+        if not isinstance(class_spec, str) or not class_spec:
+            continue
+        try:
+            task_class = resolve_task_class(class_spec)
+            model_name = _config_task_model_name(
+                task_name, task_config, models, task_class=task_class
+            )
+        except (ImportError, AttributeError, ValueError):
+            continue
+        if not callable(getattr(task_class, "output_budget_for", None)):
+            continue
+        context = _config_requirement_context(
+            task_name,
+            task_config,
+            task_class,
+            bindings[model_name] if model_name is not None else None,
+            datasets,
+            bindings,
+        )
+        budget = declared_output_budget(task_name, task_class, context)
+        if budget is not None:
+            budgets[task_name] = budget
+    return budgets
 
 
 def _config_task_records(

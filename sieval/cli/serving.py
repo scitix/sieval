@@ -11,7 +11,12 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
-from sieval.cli.resolution import config_task_candidates, validate_named_config_map
+from sieval.cli.resolution import (
+    config_output_budgets,
+    config_task_candidates,
+    validate_named_config_map,
+)
+from sieval.core.models.budget import COUNTING_ENGINES, OutputBudget
 from sieval.core.runners.barriers import BarrierHook
 from sieval.core.tasks.run_meta import NUMERICS_PARAMS
 from sieval.core.types import JSONValue
@@ -90,12 +95,27 @@ class ContextNeed:
     root: str
     tokens: int
     source: str  # "min_context", "requires" or "max_tokens"
+    #: The task's declared output budget, when its ``max_tokens`` is one:
+    #: *tokens* is then its ceiling plus reserve.
+    budget: OutputBudget | None = None
+    #: The window the task needs whatever its budget says: its ``min_context``.
+    #: A budget sizes each request, so it never lowers this floor; :func:`fits`
+    #: checks both.
+    floor: int = 0
 
 
-def fits(need: ContextNeed, window: int) -> bool:
+def fits(need: ContextNeed, window: int, *, sized: bool = True) -> bool:
     """Whether *window* serves *need*: ``need <= window`` for a need that counts
     the prompt, ``max_tokens < window`` otherwise. The one rule for choosing
-    and checking a window."""
+    and checking a window.
+
+    A declared output budget fits any window that leaves a prompt room after
+    its reserve: each request is sized to what the window leaves
+    (:mod:`sieval.core.models.budget`). Not *sized*, for an engine that cannot
+    count a prompt, it is the plain ``max_tokens`` it sends.
+    """
+    if need.budget is not None and sized:
+        return need.floor <= window and need.budget.reserve + 1 < window
     if need.source == "max_tokens":
         return need.tokens < window
     return need.tokens <= window
@@ -284,21 +304,41 @@ def parse_model_context(name: str, config: Mapping[str, Any]) -> ModelContext:
 def task_context_needs(config: Mapping[str, Any]) -> dict[str, ContextNeed]:
     """The context window each task needs, by task name.
 
-    ``min_context`` wins when set, else the stricter of a declared need and the
-    effective ``max_tokens``. A task with none of the three is left out.
+    ``min_context`` is a floor. Elsewhere the stricter of a declared need and
+    the effective ``max_tokens`` wins; a task with a declared output budget
+    (``output_budget_for``) needs its ceiling plus reserve, but the budget
+    sizes each request, so it never lowers the floor. A task with none is left
+    out.
     """
     models = validate_named_config_map("models", config.get("models", {}))
     tasks = validate_named_config_map("tasks", config.get("tasks", {}))
     needs: dict[str, ContextNeed] = {}
+    budgets = config_output_budgets(config)
     for task_name, (root, requirements) in config_task_candidates(config).items():
         task_config = tasks[task_name]
         override = _positive_int(
             task_config.get("min_context"), f"Task '{task_name}' min_context"
         )
         if override is not None:
-            needs[task_name] = ContextNeed(root, override, "min_context")
+            floor = override
+        elif requirements.min_context is not None:
+            floor = requirements.min_context
+        else:
+            floor = 0
+        budget = budgets.get(task_name)
+        if budget is not None:
+            needs[task_name] = ContextNeed(
+                root,
+                max(budget.max_tokens + budget.reserve, floor),
+                "max_tokens",
+                budget,
+                floor,
+            )
             continue
         candidates: list[ContextNeed] = []
+        if override is not None:
+            needs[task_name] = ContextNeed(root, override, "min_context")
+            continue
         if requirements.min_context is not None:
             candidates.append(ContextNeed(root, requirements.min_context, "requires"))
         max_tokens = _effective_max_tokens(task_name, task_config, models)
@@ -418,8 +458,20 @@ def _context_fits(
             what = "declares context_limit"
         if window is None:
             continue
-        if not fits(need, window):
-            shortfalls.append(_shortfall(task_name, need, window, f"{what} {window}"))
+        budget = need.budget
+        if budget is not None and budget.window is not None and budget.window > window:
+            shortfalls.append(
+                f"- task '{task_name}' sizes its output budget against a window of "
+                f"{budget.window}; model '{need.root}' {what} {window}"
+            )
+            continue
+        # A launched engine is SGLang or vLLM, which count a prompt; an
+        # endpoint only when it states such an engine.
+        sized = plan is not None or root_config.get("engine") in COUNTING_ENGINES
+        if not fits(need, window, sized=sized):
+            shortfalls.append(
+                _shortfall(task_name, need, window, f"{what} {window}", sized=sized)
+            )
             continue
         warning = _prompt_room_warning(task_name, need, window)
         if warning is not None:
@@ -427,8 +479,52 @@ def _context_fits(
     return shortfalls, warnings
 
 
+def task_budgets(
+    config: Mapping[str, Any], windows: Mapping[str, int | None]
+) -> dict[str, dict[str, JSONValue]]:
+    """Each declared output budget of the tasks in *windows*, by task: its
+    ceiling and reserve, the served *window*, and the ``largest`` budget a
+    request can be sent there (``None`` when the window is unknown)."""
+    budgets = config_output_budgets(config)
+    out: dict[str, dict[str, JSONValue]] = {}
+    for task, window in sorted(windows.items()):
+        budget = budgets.get(task)
+        if budget is None:
+            continue
+        out[task] = {
+            "max_tokens": budget.max_tokens,
+            "reserve": budget.reserve,
+            "window": window,
+            "largest": budget.largest(window) if window is not None else None,
+        }
+    return out
+
+
+def endpoint_windows(
+    config: Mapping[str, Any],
+    infer_plans: Mapping[str, Mapping[str, Any]] | None,
+    tasks: frozenset[str] | None,
+) -> dict[str, int | None]:
+    """The ``context_limit`` of each task's endpoint root, for the tasks whose
+    root none of *infer_plans* serves (*tasks* limits them)."""
+    models = validate_named_config_map("models", config.get("models", {}))
+    windows: dict[str, int | None] = {}
+    for task, (root, _) in config_task_candidates(config).items():
+        if tasks is not None and task not in tasks:
+            continue
+        if root in (infer_plans or {}):
+            continue
+        limit = models.get(root, {}).get("context_limit")
+        windows[task] = (
+            limit if isinstance(limit, int) and not isinstance(limit, bool) else None
+        )
+    return windows
+
+
 def _prompt_room_warning(task: str, need: ContextNeed, window: int) -> str | None:
-    if not _short_of_room(need, window):
+    # A sized budget leaves a prompt the room the window has; the dry-run
+    # reports the largest budget a request gets instead (:func:`task_budgets`).
+    if need.budget is not None or not _short_of_room(need, window):
         return None
     room = window - need.tokens
     return (
@@ -778,9 +874,23 @@ def with_window(
     )
 
 
-def _shortfall(task: str, need: ContextNeed, window: int, limit: str) -> str:
+def _shortfall(
+    task: str, need: ContextNeed, window: int, limit: str, *, sized: bool = True
+) -> str:
     """One refused task: what :func:`fits` checked at *window*, and *limit*."""
-    if need.source == "max_tokens":
+    if need.budget is not None and need.floor and not need.floor <= window:
+        checked = f"needs {need.floor} tokens ({_SOURCES['min_context']})"
+    elif need.budget is not None:
+        checked = (
+            f"max_tokens {need.budget.max_tokens} with a reserve of "
+            f"{need.budget.reserve} leaves no room for the prompt at window {window}"
+        )
+        if need.budget.reserve + 1 < window and not sized:
+            checked += (
+                ", and its endpoint states no engine that counts a prompt to "
+                "size the budget against"
+            )
+    elif need.source == "max_tokens":
         checked = (
             f"max_tokens {need.tokens} leaves no room for the prompt at window {window}"
         )

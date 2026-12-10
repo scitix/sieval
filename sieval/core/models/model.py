@@ -22,6 +22,7 @@ from types import TracebackType
 from typing import Any, Protocol, Self, TypedDict, cast
 
 import anyio
+from loguru import logger
 
 from sieval.core.types import JSONValue
 
@@ -36,6 +37,16 @@ from ._legacy_bridge import (
     validate_n,
 )
 from ._shared import named_json_value
+from .budget import (
+    COUNTING_ENGINES,
+    BudgetOverflowError,
+    TokenizeUnsupported,
+    WindowSizing,
+    budget_record,
+    count_prompt_tokens,
+    is_budget_overflow_text,
+    size_budget,
+)
 from .capabilities import (
     Capability,
     RequestDefaults,
@@ -48,6 +59,7 @@ from .deployment import (
 from .dialect import (
     Dialect,
     DialectError,
+    PreparedRequest,
     RequestAudit,
     active_request_capabilities,
     active_request_leaves,
@@ -175,6 +187,15 @@ _PROVENANCE_SEMANTIC_CONNECTION_FIELDS = frozenset(
 )
 _PROVENANCE_PROJECTABLE_CHECK_FIELDS = frozenset({"reason"})
 _PROVENANCE_SEMANTIC_CHECK_FIELDS = frozenset({"capability", "stage", "verifier"})
+
+
+def _no_room_message(prompt_tokens: int, sizing: WindowSizing) -> str:
+    """The refusal of a prompt that leaves its request no room to answer."""
+    reserve = f" with a reserve of {sizing.reserve}" if sizing.reserve else ""
+    return (
+        f"The prompt is {prompt_tokens} tokens, which{reserve} leaves no room "
+        f"to answer in the served context window of {sizing.window} tokens"
+    )
 
 
 def _request_check_semantics(
@@ -376,6 +397,8 @@ class Model:
         self._transport = dialect  # one-cycle private compatibility alias
         self._model = runtime_plan.requested_model_id
         self._api_base = api_base
+        # Whether the engine counts prompt tokens: unknown until it is asked.
+        self._prompt_counting: bool | None = None
         self._kwargs = _checked_builder_defaults(builder_defaults)
         check_extra(extra)
         self._extra = dict(extra) if extra is not None else None
@@ -727,6 +750,12 @@ class Model:
     async def arun(self, req: Request) -> Response:
         """Execute the fixed pre-I/O audit, dialect call, and provenance flow."""
 
+        return await self._send(*self._prepare(req))
+
+    def _prepare(self, req: Request) -> tuple[Request, PreparedRequest, frozenset[str]]:
+        """Audit *req* and prepare its wire body: ``(projected, prepared,
+        active capabilities)``, what :meth:`_send` sends."""
+
         if not isinstance(req, Request):
             raise TypeError(f"arun requires Request, got {type(req).__name__}")
         self._require_provenance_plan()
@@ -751,6 +780,15 @@ class Model:
             )
         prepared = self._dialect.prepare(projected, audit)
         audit.finish(prepared)
+        return projected, prepared, active_capabilities
+
+    async def _send(
+        self,
+        projected: Request,
+        prepared: PreparedRequest,
+        active_capabilities: frozenset[str],
+    ) -> Response:
+        """Send what :meth:`_prepare` prepared, and check what came back."""
 
         # Before observe_call reads the limiters, so a pending budget is logged.
         budget = await self._pool.admission()
@@ -883,21 +921,75 @@ class Model:
         slot, recorded = scope.ask(self, req)
         if recorded is not None:
             return self._answer(scope, slot, req, recorded)
+        sizing = scope.sizing if scope.model is self else None
+        prepared = self._prepare(req)
+        prompt_tokens: int | None = None
+        budget: dict[str, JSONValue] | None = None
+        ceiling = req.sampling.max_tokens
+        if sizing is not None and ceiling is not None:
+            prompt_tokens = await self._count_prompt_tokens(prepared[1])
+        if prompt_tokens is not None and ceiling is not None and sizing is not None:
+            sent = size_budget(ceiling, prompt_tokens, sizing)
+            if sent < 1:
+                # The prompt alone, with the task's reserve, fills the window:
+                # the model's limit, decided by arithmetic and never sent.
+                return self._answer(
+                    scope, slot, req, _no_room_message(prompt_tokens, sizing)
+                )
+            if sent < ceiling:
+                sized = replace(req, sampling=replace(req.sampling, max_tokens=sent))
+                prepared = self._prepare(sized)
+            budget = budget_record(
+                ceiling=ceiling,
+                sent=sent,
+                prompt_tokens=prompt_tokens,
+                sizing=sizing,
+            )
         try:
             with request_timeout_scope(timeout):
-                response = await self.arun(req)
+                response = await self._send(*prepared)
             output = response_to_model_output(self.meta(), response)
         except Exception as exc:
             message = context_overflow_message(exc) if scope.model is self else None
             if message is None:
                 raise
+            if sizing is not None and (
+                prompt_tokens is not None or is_budget_overflow_text(message)
+            ):
+                # The prompt fit (counted, or the server named the completion):
+                # the budget did not, which says nothing about the model.
+                raise BudgetOverflowError(message) from exc
             if not scope.convert:
                 scope.escaped.append((exc, message))
                 scope.answered(slot, message)
                 raise
             return self._answer(scope, slot, req, message)
+        if budget is not None:
+            output = replace(output, budget=budget)
         scope.answered(slot, output)
         return output
+
+    async def _count_prompt_tokens(self, prepared: PreparedRequest) -> int | None:
+        """The prompt tokens *prepared* sends, as the serving engine counts
+        them; ``None`` when it cannot say."""
+        if self._prompt_counting is False:
+            return None
+        if self._deployment.engine.engine_id not in COUNTING_ENGINES:
+            self._prompt_counting = False
+            return None
+        try:
+            return await count_prompt_tokens(
+                self._pool.connection, prepared.thaw_body()
+            )
+        except TokenizeUnsupported as exc:
+            logger.warning(
+                "Model '{}': the engine has no /tokenize ({}); its requests are "
+                "sent with the task's ceiling, unsized",
+                self._model,
+                exc,
+            )
+            self._prompt_counting = False
+            return None
 
     def context_overflow_output(
         self, prompt: object, message: str, **kwargs: object

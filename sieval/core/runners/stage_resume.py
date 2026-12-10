@@ -42,6 +42,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, TypedDict, cast
 
 from sieval.core.models import EvalSubject, Model
+from sieval.core.models.budget import OutputBudget
 from sieval.core.tasks.consts import TaskStage
 from sieval.core.tasks.context import TaskContext
 from sieval.core.tasks.run_meta import (
@@ -73,6 +74,7 @@ from sieval.core.tasks.run_meta import (
     split_digests,
     stage_code,
     stage_key,
+    with_output_budget,
 )
 from sieval.core.tasks.services import service_identities
 from sieval.core.types import JSONValue
@@ -350,6 +352,7 @@ def task_resume_plan(
     stated_serving: Mapping[str, JSONValue] | None = None,
     checkpoint_numerics: Mapping[str, JSONValue] | None = None,
     weights: str | None = None,
+    output_budget: OutputBudget | None = None,
 ) -> ResumePlan:
     """:func:`plan_resume` for *task* against a recorded ``meta.json``.
 
@@ -357,8 +360,8 @@ def task_resume_plan(
     :class:`~sieval.core.runners.runner.TaskRunner` does, so call it after
     ``task.setup()``, which may resolve an argument the grading identities
     read. *runner_keys* holds :data:`~sieval.core.tasks.run_meta.INFERENCE_RUNNER_KEYS`
-    and the rest as the runner is given them. Reads files, starts nothing and
-    calls no model.
+    and the rest, *output_budget* included, as the runner is given them. Reads
+    files, starts nothing and calls no model.
     """
     subject = task.subject
     inputs = subject_inference_inputs(
@@ -382,7 +385,7 @@ def task_resume_plan(
         "preprocess": task_preprocess_identity(task, code["preprocess"]),
         "inference": inference_identity(
             model=subject,
-            task_args=task.inference_args(),
+            task_args=with_output_budget(task.inference_args(), output_budget),
             runner_keys=runner_keys,
             context_limit=inputs.context_limit,
             helper=inputs.helper,
@@ -400,7 +403,7 @@ def task_resume_plan(
         legacy_grader_keys(task_cls, judges, services, args),
         legacy_inference_digest(
             model=subject,
-            task_args=task.inference_args(),
+            task_args=with_output_budget(task.inference_args(), output_budget),
             runner_keys=runner_keys,
             recipe=inputs.recipe,
         ),

@@ -627,7 +627,11 @@ An unknown mode, or `--mode` without `--dry-run`, exits 2.
   its `tasks`, their served windows, the `engines` it launches and whether any
   starts. The `serving` check fails on a window shortfall and warns on a
   `max_tokens` task left under 4096 tokens of prompt room (an endpoint's
-  warning goes to `capability_reconcile`). See
+  warning goes to `capability_reconcile`). A task that declares an output
+  budget gets no such warning; its group's `budgets` (an endpoint's: the
+  `capability_reconcile` check's) holds the `max_tokens`, `reserve`, served
+  `window` and `largest` budget a request can get
+  ([Output budget](metrics.md)). See
   [Serving plans](infer.md#serving-plans-context-window-and-dialect). An
   engine serving input scoring has `headroom`
   ([Input-scoring headroom](infer.md#input-scoring-headroom)).

@@ -35,6 +35,7 @@ import openai
 from sieval.core.types import JSONValue
 
 from ._legacy_bridge import ModelMeta, ModelOutput
+from .budget import WindowSizing
 from .ir import Request
 
 #: Finish reason of a rollout the model never generated because its prompt did
@@ -218,6 +219,10 @@ class OverflowScope:
     at its position gets that result without a request, so neither the model
     under test nor a judge is asked twice. The first mismatch ends the replay.
 
+    *sizing*, when set, sizes each request of the model under test against its
+    served window (:mod:`sieval.core.models.budget`), and decides a refusal by
+    the prompt's count instead of the server's wording.
+
     *replay* is a refusal an earlier run recorded for this sample, without
     saying which call it answered. The first call to the model under test takes
     it; a second raises :class:`ReplayAmbiguous` and marks the scope
@@ -233,6 +238,7 @@ class OverflowScope:
 
     model: object
     convert: bool = False
+    sizing: WindowSizing | None = None
     known: list[tuple[object, Request, CallResult | None]] = field(default_factory=list)
     replay: str | None = None
     calls: list[tuple[object, Request, CallResult | None]] = field(default_factory=list)

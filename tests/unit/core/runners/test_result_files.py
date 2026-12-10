@@ -121,6 +121,7 @@ class TestNoManifest:
             "failed_by": {},
             "anomalies": 0,
             "context_overflow": 0,
+            "budget_clamped": 0,
         }
 
         model = MockCountingChatModel(answers=ANSWERS)
@@ -183,6 +184,7 @@ class TestOneFinalize:
             "failed_by": {},
             "anomalies": 3,
             "context_overflow": 0,
+            "budget_clamped": 0,
         }
 
         progress = _read(root, "progress.json")

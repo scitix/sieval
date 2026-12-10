@@ -2359,6 +2359,7 @@ class TestRunnerAnomalyReporting:
             "failed_by": {},
             "anomalies": 0,
             "context_overflow": 0,
+            "budget_clamped": 0,
         }
 
 

@@ -47,6 +47,7 @@ from sieval.cli.resolution import (
     TASK_MODEL_ROLES,
     binding_resource_argument_paths,
     configured_api_base_env,
+    declared_output_budget,
     default_dialect,
     derive_model_type,
     finalize_inline_model_binding,
@@ -5135,6 +5136,7 @@ class EvalSession:
                     if task_name in self._serving.windows
                     else None
                 ),
+                output_budget=declared_output_budget(task_name, task_class, context),
             )
             logger.info("Added task '{}' with class '{}'", task_name, task_spec)
 

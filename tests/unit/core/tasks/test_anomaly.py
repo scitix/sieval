@@ -658,12 +658,12 @@ class TestRulesHashStability:
         fails you changed the rule set: update the value here in the same
         commit, so the rotation is in the diff.
         """
-        assert get_rules_hash() == "9212a6abb14db24e"
+        assert get_rules_hash() == "767577561e46d616"
 
     def test_the_rule_set_is_the_expected_size(self):
         # Guards the other direction: a rule silently dropped from the registry
         # stops being detected, and nothing else would notice.
-        assert len(get_applied_rules()) == 6
+        assert len(get_applied_rules()) == 7
 
     def test_the_hash_is_short_and_hex(self):
         # Persisted into every report and compared as a string; a change in

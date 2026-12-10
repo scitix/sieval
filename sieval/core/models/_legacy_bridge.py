@@ -130,6 +130,9 @@ class ModelOutput:
     response_model: str | None = None
     system_fingerprint: str | None = None
     finish_reason_sources: list[str] | None = None
+    #: A sized request's budget (:func:`sieval.core.models.budget.budget_record`):
+    #: the ceiling, what was sent, the prompt's tokens and the window.
+    budget: dict[str, JSONValue] | None = None
 
 
 def _optional_float(value: object, name: str) -> float | None:

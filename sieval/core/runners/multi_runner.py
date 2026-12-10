@@ -11,6 +11,7 @@ from typing import Any, Literal, Self
 import anyio
 from loguru import logger
 
+from sieval.core.models.budget import OutputBudget
 from sieval.core.tasks.concurrency import prepare_limiters
 from sieval.core.tasks.context import TaskAction
 from sieval.core.tasks.run_meta import warn_unmatched_judge_refs
@@ -145,13 +146,15 @@ class MultiTaskRunner:
         serving_group: str | None = None,
         engine_guard: EngineGuard | None = None,
         served_context: dict[str, JSONValue] | None = None,
+        output_budget: OutputBudget | None = None,
     ) -> Self:
         """Register a task for parallel execution.
 
         *inference_recipe*, *context_limit*, *weights*, *judge_weights*,
         *lifecycles*, *stated_serving*, *checkpoint_numerics*, *serving_group*,
         *resume_config_diff*, *legacy_match*, *unserved_candidate*,
-        *engine_guard* and *served_context* pass through to :class:`TaskRunner`.
+        *engine_guard*, *served_context* and *output_budget* pass through to
+        :class:`TaskRunner`.
 
         Auto-sets ``result_dir`` to ``<base_result_dir>/<task.name>`` when
         a base was provided and the task's config lacks its own.
@@ -202,6 +205,7 @@ class MultiTaskRunner:
             serving_group=serving_group,
             engine_guard=engine_guard,
             served_context=served_context,
+            output_budget=output_budget,
         )
 
         if runner.root_dir in self._output_dirs:

@@ -25,6 +25,13 @@ from loguru import logger
 from sieval import __version__
 from sieval.core.datasets import repeat_index_of
 from sieval.core.models import Model, ModelOutput
+from sieval.core.models.budget import (
+    BUDGET_CLAMPED,
+    BUDGET_OVERFLOW,
+    BudgetOverflowError,
+    OutputBudget,
+    WindowSizing,
+)
 from sieval.core.models.overflow import (
     CONTEXT_OVERFLOW,
     ContextOverflowError,
@@ -47,7 +54,11 @@ from sieval.core.runners.barriers import (
     check_barrier_stage,
     finished,
 )
-from sieval.core.tasks.anomaly import TaskAnomalyDetector, detect_context_overflow
+from sieval.core.tasks.anomaly import (
+    TaskAnomalyDetector,
+    clamped_outputs,
+    detect_context_overflow,
+)
 from sieval.core.tasks.concurrency import (
     compute_stream_buffer_capacity,
     get_limiter_for,
@@ -120,6 +131,7 @@ from sieval.core.tasks.run_meta import (
     stage_code,
     stage_key,
     validate_judge_model_ref,
+    with_output_budget,
 )
 from sieval.core.tasks.saver import TaskSaver
 from sieval.core.tasks.services import service_identities
@@ -176,7 +188,10 @@ class SievalCounts(TypedDict):
     counts samples whose prompt the model under test refused as longer than its
     context window: final ones, scored as an empty answer and also counted in
     ``anomalies``, and failed ones of a task that declares ``context_overflow =
-    "fail"``. A fast resume needs ``total == final`` and ``failed == 0``.
+    "fail"``. ``budget_clamped`` counts samples a request of which the served
+    window sent with less than the task's declared ceiling
+    (:mod:`sieval.core.models.budget`); a task that declares no budget counts
+    none. A fast resume needs ``total == final`` and ``failed == 0``.
 
     ``failed_by`` breaks ``failed`` down by the stage a sample failed in, then
     its last recorded ``error_reason``; the counts sum to ``failed``. A sample
@@ -191,6 +206,7 @@ class SievalCounts(TypedDict):
     failed_by: dict[str, dict[str, int]]
     anomalies: int
     context_overflow: int
+    budget_clamped: int
 
 
 def _unreached(exc: BaseException, endpoints: Iterable[str]) -> bool:
@@ -259,6 +275,7 @@ def _counts(
             1 for sid, its in anomalies.items() if sid in final_ids and its
         ),
         "context_overflow": sum(1 for c in (*finals, *fails) if _overflowed(c)),
+        BUDGET_CLAMPED: sum(1 for c in (*finals, *fails) if clamped_outputs(c)),
     }
 
 
@@ -600,6 +617,7 @@ class TaskRunner:
         serving_group: str | None = None,
         engine_guard: EngineGuard | None = None,
         served_context: dict[str, JSONValue] | None = None,
+        output_budget: OutputBudget | None = None,
     ):
         """*inference_recipe* is the serving plan of the model under test,
         without its checkpoint (``None`` when SiEval does not serve it), and
@@ -620,6 +638,9 @@ class TaskRunner:
         ``runs[].serving``. *checkpoint_numerics* is the launched
         checkpoint's own ``dtype`` and ``quantization`` (:func:`served_numerics`).
         *served_context* is recorded as ``runs[].serving.context``.
+        *output_budget* is what the task's ``output_budget_for`` declared: each
+        request of the model under test is sized against *context_limit*
+        (:mod:`sieval.core.models.budget`), and it joins the inference identity.
         """
         # A malformed judge reference would leave every grader identity
         # unknown; refuse it before any work.
@@ -630,6 +651,7 @@ class TaskRunner:
         self._config = config or TaskRunnerConfig()
         self._inference_recipe = inference_recipe
         self._context_limit = context_limit
+        self._output_budget = output_budget
         self._weights = weights
         self._helper: Mapping[str, JSONValue] | None = None
         self._judge_weights = dict(judge_weights or {})
@@ -1830,6 +1852,8 @@ class TaskRunner:
                 )
             elif isinstance(e, ContextOverflowError):
                 reason = CONTEXT_OVERFLOW_REASON
+            elif isinstance(e, BudgetOverflowError):
+                reason = BUDGET_OVERFLOW
             elif isinstance(e, NonRetriableSampleError):
                 reason = NON_RETRIABLE_REASON
             else:
@@ -1878,7 +1902,9 @@ class TaskRunner:
         pre = ctx.preprocess_result
         replay = self._overflow_replays.pop(ctx.sample_id, None)
         if replay is not None:
-            scope = OverflowScope(model, convert=True, replay=replay)
+            scope = OverflowScope(
+                model, convert=True, replay=replay, sizing=self._sizing()
+            )
             try:
                 with overflow_scope(scope):
                     result = await self._task.infer(pre, ctx)
@@ -1896,7 +1922,8 @@ class TaskRunner:
                 self._task.name,
                 ctx.sample_id,
             )
-        observed = OverflowScope(model)
+        sizing = self._sizing()
+        observed = OverflowScope(model, sizing=sizing)
         try:
             with overflow_scope(observed):
                 return await self._task.infer(pre, ctx), []
@@ -1906,7 +1933,7 @@ class TaskRunner:
                 raise
             if self._task.context_overflow == "fail":
                 raise ContextOverflowError(message) from exc
-        scope = OverflowScope(model, convert=True, known=observed.calls)
+        scope = OverflowScope(model, convert=True, known=observed.calls, sizing=sizing)
         with overflow_scope(scope):
             result = await self._task.infer(pre, ctx)
         return result, scope.messages
@@ -2118,8 +2145,10 @@ class TaskRunner:
         current = _counts(self._total_samples, finals, fails, anomalies)
         stale = {
             key: current[key]
-            for key in ("anomalies", "context_overflow")
+            for key in ("anomalies", "context_overflow", BUDGET_CLAMPED)
             if counts.get(key) != current[key]
+            # A report from before the budget count had nothing to count.
+            and not (key == BUDGET_CLAMPED and key not in counts and not current[key])
         }
         if stale:
             counts.update(stale)
@@ -2988,6 +3017,19 @@ class TaskRunner:
             logger.warning("Identity digest unavailable: {}", exc)
             return None
 
+    def _inference_args(self) -> dict[str, JSONValue]:
+        """The task's :meth:`~Task.inference_args`, with its declared budget."""
+        return with_output_budget(self._task.inference_args(), self._output_budget)
+
+    def _sizing(self) -> WindowSizing | None:
+        """How the model under test's requests are sized, when the task
+        declares a budget and its served window is known."""
+        if self._output_budget is None or self._context_limit is None:
+            return None
+        if not isinstance(self._subject, Model):
+            return None
+        return WindowSizing(self._context_limit, self._output_budget.reserve)
+
     def _runner_keys(self) -> dict[str, JSONValue]:
         return {
             "deterministic": self._config.deterministic,
@@ -2999,7 +3041,7 @@ class TaskRunner:
         try:
             return inference_identity(
                 model=self._subject,
-                task_args=self._task.inference_args(),
+                task_args=self._inference_args(),
                 runner_keys=self._runner_keys(),
                 context_limit=self._context_limit,
                 helper=self._helper,
@@ -3021,7 +3063,7 @@ class TaskRunner:
         try:
             return request_key(
                 model=self._subject,
-                task_args=self._task.inference_args(),
+                task_args=self._inference_args(),
                 applied=self._task.applied_request_args(),
             )
         except (TypeError, ValueError, AttributeError) as exc:
@@ -3039,7 +3081,7 @@ class TaskRunner:
         try:
             return legacy_inference_digest(
                 model=self._subject,
-                task_args=self._task.inference_args(),
+                task_args=self._inference_args(),
                 runner_keys=self._runner_keys(),
                 recipe=self._inference_recipe,
             )
