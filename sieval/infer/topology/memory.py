@@ -56,6 +56,11 @@ _MAX_TP = 1024
 _LOW_ROOM_WARNING = "The plan fits with little KV room, so concurrency will be low: {}"
 
 
+def fraction_key(backend: str) -> str | None:
+    """The engine param that sets *backend*'s memory fraction."""
+    return _FRACTION_KEYS.get(backend)
+
+
 def default_fraction(backend: str) -> float:
     """The memory fraction *backend* uses when none is declared."""
     return _DEFAULT_FRACTIONS.get(backend, min(_DEFAULT_FRACTIONS.values()))

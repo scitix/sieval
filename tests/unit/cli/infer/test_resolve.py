@@ -358,6 +358,95 @@ class TestAutoResolveNoMatchNoOverrides:
         ):
             await resolve_infer_config(yaml_path)
 
+    @pytest.mark.anyio
+    async def test_160_expert_moe_gets_the_a3b_recipe(self, tmp_path: Path) -> None:
+        """A 160-expert A3B, unlabeled, used to take the dense
+        qwen3-32b recipe (scitix/sieval#307). It matches qwen3-30b-a3b by its
+        active count, keeps the parsers, and is warned that its 75.6 GB of
+        weights exceed the 61.1 GB the memory fraction was measured on."""
+        model_dir = tmp_path / "custom-moe"
+        model_dir.mkdir()
+        config = {
+            "architectures": ["CustomQwen3MoeForCausalLM"],
+            "model_type": "qwen3_moe",
+            "vocab_size": 151936,
+            "hidden_size": 2048,
+            "num_hidden_layers": 48,
+            "num_attention_heads": 32,
+            "num_key_value_heads": 4,
+            "head_dim": 128,
+            "intermediate_size": 6144,
+            "moe_intermediate_size": 768,
+            "num_experts": 160,
+            "num_experts_per_tok": 8,
+            "max_position_embeddings": 32768,
+            "torch_dtype": "bfloat16",
+        }
+        (model_dir / "config.json").write_text(json.dumps(config))
+        (model_dir / "model.safetensors.index.json").write_text(
+            json.dumps({"metadata": {"total_size": 75_566_051_328}})
+        )
+        yaml_path = _write_yaml(
+            tmp_path,
+            {"m": {"infer": {"backend": "sglang", "checkpoint": str(model_dir)}}},
+        )
+        gpus = GPUInfo(model="NVIDIA H100-SXM5-80GB", count=8, memory_mib=81920)
+
+        messages: list[str] = []
+        sink = logger.add(lambda m: messages.append(m), level="WARNING")
+        try:
+            with patch(_GPU_PATCH, new_callable=AsyncMock, return_value=gpus):
+                _, plan, _ = await resolve_infer_config(yaml_path)
+        finally:
+            logger.remove(sink)
+
+        params = _get_all_params(plan)
+        assert params["mem_fraction_static"] == 0.87
+        assert params["reasoning_parser"] == "qwen3"
+        assert any("Auto-selected recipe 'qwen3-30b-a3b'" in m for m in messages)
+        assert any("measured on 61.1 GB" in m and "75.6 GB" in m for m in messages)
+
+    @pytest.mark.anyio
+    async def test_stated_fraction_silences_the_weight_warning(
+        self, tmp_path: Path
+    ) -> None:
+        model_dir = tmp_path / "custom-moe"
+        model_dir.mkdir()
+        config = {
+            "architectures": ["Qwen3MoeForCausalLM"],
+            "vocab_size": 151936,
+            "hidden_size": 2048,
+            "num_hidden_layers": 48,
+            "num_attention_heads": 32,
+            "num_key_value_heads": 4,
+            "moe_intermediate_size": 768,
+            "num_experts": 160,
+            "num_experts_per_tok": 8,
+            "torch_dtype": "bfloat16",
+        }
+        (model_dir / "config.json").write_text(json.dumps(config))
+        (model_dir / "model.safetensors.index.json").write_text(
+            json.dumps({"metadata": {"total_size": 75_566_051_328}})
+        )
+        infer = {
+            "backend": "sglang",
+            "checkpoint": str(model_dir),
+            "overrides": {"mem_fraction_static": 0.85},
+        }
+        yaml_path = _write_yaml(tmp_path, {"m": {"infer": infer}})
+        gpus = GPUInfo(model="NVIDIA H100-SXM5-80GB", count=8, memory_mib=81920)
+
+        messages: list[str] = []
+        sink = logger.add(lambda m: messages.append(m), level="WARNING")
+        try:
+            with patch(_GPU_PATCH, new_callable=AsyncMock, return_value=gpus):
+                _, plan, _ = await resolve_infer_config(yaml_path)
+        finally:
+            logger.remove(sink)
+
+        assert _get_all_params(plan)["mem_fraction_static"] == 0.85
+        assert not any("measured on" in m for m in messages), messages
+
 
 # ---------------------------------------------------------------------------
 # Case 5: no recipe + not introspectable + overrides → overrides only

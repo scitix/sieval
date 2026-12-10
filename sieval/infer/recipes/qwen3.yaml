@@ -49,6 +49,12 @@ _family: qwen3
 # checkpoint in that range.  If a custom model falls in a gap,
 # match_recipe() returns None — the user must provide explicit infer
 # configuration instead of guessing.
+#
+# `moe: true` marks a MoE recipe; a checkpoint matches only its own kind. A
+# MoE recipe may bound the active count (`active_range`) instead of the total,
+# so a variant with more experts keeps the recipe and its parsers.
+# `measured_weight_gb` is the checkpoint the memory settings were measured on;
+# a heavier one is served with them and warned.
 
 qwen3-0.6b:
   size_range: [0.3, 1]
@@ -416,7 +422,10 @@ qwen3-14b:
       sglang: {}
 
 qwen3-30b-a3b:
-  size_range: [20, 32]
+  moe: true
+  active_range: [2, 5]
+  # Qwen/Qwen3-30B-A3B's safetensors.
+  measured_weight_gb: 61.1
   tested_versions:
     vllm: [">=0.9.0"]
     sglang: [">=0.4.6.post1", "==0.0.0.dev1"]
@@ -492,7 +501,8 @@ qwen3-30b-a3b:
       sglang: {}
 
 qwen3-32b:
-  size_range: [32, 40]
+  # From 20B: an unlabeled Qwen3-32B estimates ~30.5B (head_dim > hidden/heads).
+  size_range: [20, 40]
   tested_versions:
     vllm: [">=0.9.0"]
     sglang: [">=0.4.6.post1", "==0.0.0.dev1"]
@@ -638,7 +648,11 @@ qwen3-72b:
       sglang: {}
 
 qwen3-235b-a22b:
-  size_range: [200, 250]
+  moe: true
+  # A wide total bound too: this recipe states no measured weight size, so a
+  # far heavier MoE sharing the active count would match unwarned.
+  size_range: [180, 320]
+  active_range: [15, 30]
   tested_versions:
     vllm: [">=0.9.0"]
     sglang: [">=0.4.6.post1", "==0.0.0.dev1"]

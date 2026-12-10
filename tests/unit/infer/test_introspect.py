@@ -115,6 +115,13 @@ class TestExtractSizeFromName:
         assert _extract_size_from_name("my-custom-model") is None
         assert _extract_size_from_name("") is None
 
+    def test_active_param_label_is_not_the_size(self) -> None:
+        """A MoE's ``A<N>B`` label counts active params, not the total."""
+        assert _extract_size_from_name("Qwen3-30B-A3B") == 30.0
+        assert _extract_size_from_name("custom-a4b") is None
+        assert _extract_size_from_name("custom-A22B-Instruct") is None
+        assert _extract_size_from_name("customa4b") is None
+
 
 # ===================================================================
 # _resolve_param_billions
@@ -337,6 +344,71 @@ class TestIntrospectCheckpoint:
 
         identity = await introspect_checkpoint(str(model_dir))
         assert identity.param_billions == 8.0
+
+    @pytest.mark.anyio
+    async def test_moe_checkpoint_is_marked_moe(self, tmp_path: Path) -> None:
+        """Recipe matching filters on it (scitix/sieval#307)."""
+        config = {
+            "architectures": ["Qwen3MoeForCausalLM"],
+            "vocab_size": 151936,
+            "hidden_size": 2048,
+            "num_hidden_layers": 48,
+            "num_attention_heads": 32,
+            "num_key_value_heads": 4,
+            "moe_intermediate_size": 768,
+            "num_experts": 128,
+            "num_experts_per_tok": 8,
+            "torch_dtype": "bfloat16",
+        }
+        (tmp_path / "config.json").write_text(json.dumps(config))
+
+        identity = await introspect_checkpoint(str(tmp_path))
+        assert identity.family == "qwen3"
+        assert identity.is_moe is True
+        assert identity.active_param_billions is not None
+        assert 2.0 < identity.active_param_billions < 4.0
+
+    @pytest.mark.anyio
+    async def test_text_config_moe_is_moe(self, tmp_path: Path) -> None:
+        """A multimodal wrapper keeps its experts under ``text_config``."""
+        config = {
+            "architectures": ["Qwen3_5MoeForConditionalGeneration"],
+            "torch_dtype": "bfloat16",
+            "text_config": {
+                "vocab_size": 248320,
+                "hidden_size": 2048,
+                "num_hidden_layers": 40,
+                "num_attention_heads": 16,
+                "num_key_value_heads": 2,
+                "moe_intermediate_size": 512,
+                "num_experts": 256,
+                "num_experts_per_tok": 8,
+            },
+        }
+        model_dir = tmp_path / "custom"
+        model_dir.mkdir()
+        (model_dir / "config.json").write_text(json.dumps(config))
+
+        identity = await introspect_checkpoint(str(model_dir))
+        assert identity.is_moe is True
+        assert identity.param_billions > 30.0
+        assert identity.active_param_billions is not None
+
+    @pytest.mark.anyio
+    async def test_dense_checkpoint_is_not_moe(self, tmp_path: Path) -> None:
+        config = {
+            "architectures": ["Qwen3ForCausalLM"],
+            "vocab_size": 151936,
+            "hidden_size": 4096,
+            "num_hidden_layers": 36,
+            "num_attention_heads": 32,
+            "torch_dtype": "bfloat16",
+        }
+        (tmp_path / "config.json").write_text(json.dumps(config))
+
+        identity = await introspect_checkpoint(str(tmp_path))
+        assert identity.is_moe is False
+        assert identity.active_param_billions is None
 
 
 # ===================================================================

@@ -15,6 +15,7 @@ from sieval.infer.introspect import (
     LaunchGpuError,
     ModelIdentity,
     bytes_per_param,
+    checkpoint_weight_bytes,
     declared_target_gpu,
     detect_local_gpu,
     extract_moe_info,
@@ -22,6 +23,8 @@ from sieval.infer.introspect import (
 )
 from sieval.infer.params import merge_params
 from sieval.infer.recipes import (
+    Recipe,
+    heavier_weights_warning,
     match_recipe,
     resolve_capability_profile,
     resolve_hardware_profile,
@@ -29,6 +32,7 @@ from sieval.infer.recipes import (
 from sieval.infer.topology.memory import (
     MemoryDemand,
     default_fraction,
+    fraction_key,
     memory_demand,
     size_tp,
 )
@@ -68,6 +72,30 @@ _FLOAT_QUANT_METHODS = frozenset(
         "quanto",
     }
 )
+
+
+def match_identity(identity: ModelIdentity) -> Recipe | None:
+    """The recipe for *identity*: its family, kind, total and active count."""
+    return match_recipe(
+        identity.family,
+        identity.param_billions,
+        is_moe=identity.is_moe,
+        active_billions=identity.active_param_billions,
+    )
+
+
+def warn_heavier_weights(
+    recipe: Recipe,
+    checkpoint: str,
+    backend: str,
+    overrides: dict[str, ParamValue],
+) -> None:
+    """Log :func:`heavier_weights_warning` unless *overrides* set the fraction."""
+    if fraction_key(backend) in overrides:
+        return
+    warning = heavier_weights_warning(recipe, checkpoint_weight_bytes(checkpoint))
+    if warning is not None:
+        logger.warning("{}", warning)
 
 
 def precision_key(identity: ModelIdentity) -> str:
@@ -394,9 +422,10 @@ async def auto_resolve_plan(
     )
 
     # 3. Match recipe → resolve hardware + capability layers → recipe_params
-    recipe = match_recipe(identity.family, identity.param_billions)
+    recipe = match_identity(identity)
     recipe_params: dict[str, ParamValue] | None = None
     if recipe is not None:
+        warn_heavier_weights(recipe, checkpoint, backend, overrides)
         prec_key = precision_key(identity)
         profile = resolve_hardware_profile(recipe, gpu.model, prec_key, backend)
         capabilities = resolve_capability_profile(recipe, capability, backend)

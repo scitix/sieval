@@ -37,7 +37,9 @@ _ARCHITECTURE_MAP: dict[str, str] = {
 }
 
 # Regex to extract size label from model name/path.
-# Matches patterns like "8B", "72b", "0.5B", "1.5B", "4b"
+# Matches patterns like "8B", "72b", "0.5B", "1.5B", "4b". The digits must follow
+# a separator, so a MoE's active-parameter label ("A3B" in "Qwen3-30B-A3B") is
+# never read as its total size.
 _SIZE_LABEL_RE = re.compile(r"(?:^|[-_/])(\d+(?:\.\d+)?)[Bb](?:[-_/]|$)")
 
 
@@ -59,6 +61,12 @@ class ModelIdentity:
     param_billions: float  # approximate parameter count in billions
     dtype: str  # recommended dtype from config, e.g. "bfloat16"
     quantization: QuantizationInfo | None = None
+    # MoE, per extract_moe_info(). param_billions counts every expert, so the
+    # total alone can land in a dense bucket of the same family (#307).
+    is_moe: bool = False
+    # A MoE's per-token parameters: each sparse layer counts only the experts a
+    # token routes to. None when dense or when the config names no top-k.
+    active_param_billions: float | None = None
 
 
 def _extract_size_from_name(name: str) -> float | None:
@@ -73,7 +81,31 @@ def _extract_size_from_name(name: str) -> float | None:
     return None
 
 
-def _estimate_params_billions(config: dict) -> float:
+# A MoE's routed-expert count, by the key each family's config uses.
+_EXPERT_KEYS = ("num_local_experts", "num_experts", "n_routed_experts")
+_EXPERTS_PER_TOKEN_KEYS = ("num_experts_per_tok", "num_experts_per_token")
+
+
+def language_config(config: dict[str, Any]) -> dict[str, Any]:
+    """The language model's part of *config*: ``text_config`` when a multimodal
+    wrapper keeps it there, else *config* itself. Reading only the top level
+    would call such a checkpoint dense and size it at zero.
+    """
+    text = config.get("text_config")
+    if isinstance(text, dict) and text.get("hidden_size"):
+        return text
+    return config
+
+
+def _first_int(config: dict[str, Any], keys: tuple[str, ...]) -> int | None:
+    for key in keys:
+        value = config.get(key)
+        if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+            return value
+    return None
+
+
+def _estimate_params_billions(config: dict, *, active: bool = False) -> float:
     """Estimate parameter count from HF config.json fields.
 
     Uses the standard dense-transformer parameter formula (see
@@ -85,21 +117,24 @@ def _estimate_params_billions(config: dict) -> float:
     the full model definition, which we intentionally avoid here.
 
     Used as fallback when the size label cannot be extracted from the
-    model name.
+    model name, and always for a MoE's active count.
 
-    MoE width: prefer ``moe_intermediate_size`` when present (Qwen3-MoE
-    style); fall back to ``intermediate_size`` (gpt-oss style).
+    MoE width: prefer ``moe_intermediate_size`` (Qwen3-MoE) over
+    ``intermediate_size`` (gpt-oss); shared experts and
+    ``first_k_dense_replace`` dense layers count. With *active*, a sparse
+    layer counts only the experts a token routes to; 0.0 without a top-k.
 
     Note: counts output embeddings even if tied (overestimates by ~0.4B
     for large-vocab models), but this doesn't affect bucket matching.
     """
+    config = language_config(config)
     vocab = config.get("vocab_size", 0)
     hidden = config.get("hidden_size", 0)
     n_layers = config.get("num_hidden_layers", 0)
     n_heads = config.get("num_attention_heads", 1)
     n_kv_heads = config.get("num_key_value_heads", n_heads)
     dense_intermediate = config.get("intermediate_size", 4 * hidden)
-    num_experts = config.get("num_local_experts") or config.get("num_experts") or 1
+    num_experts = _first_int(config, _EXPERT_KEYS) or 1
     moe_intermediate = config.get("moe_intermediate_size")
 
     if not all([vocab, hidden, n_layers]):
@@ -119,16 +154,33 @@ def _estimate_params_billions(config: dict) -> float:
     # MoE layers add a small router term (hidden × num_experts).
     is_moe = num_experts > 1
     expert_width = moe_intermediate if moe_intermediate else dense_intermediate
-    sparse_mlp = hidden * expert_width * 3 * num_experts + hidden * num_experts
     dense_mlp = hidden * dense_intermediate * 3
 
     if is_moe:
+        counted = num_experts
+        if active:
+            per_token = _first_int(config, _EXPERTS_PER_TOKEN_KEYS)
+            if per_token is None:
+                return 0.0
+            counted = per_token
+        shared_width = config.get("shared_expert_intermediate_size") or (
+            (config.get("n_shared_experts") or 0) * expert_width
+        )
+        sparse_mlp = (
+            hidden * expert_width * 3 * counted
+            + hidden * shared_width * 3
+            + hidden * num_experts
+        )
         # HF rule: layer is dense iff in mlp_only_layers OR
-        # (layer_idx + 1) % decoder_sparse_step != 0.
+        # (layer_idx + 1) % decoder_sparse_step != 0; DeepSeek-style configs
+        # keep their first ``first_k_dense_replace`` layers dense.
         dense_set = set(config.get("mlp_only_layers") or [])
         sparse_step = config.get("decoder_sparse_step", 1) or 1
+        first_dense = config.get("first_k_dense_replace") or 0
         n_dense = sum(
-            1 for i in range(n_layers) if i in dense_set or (i + 1) % sparse_step != 0
+            1
+            for i in range(n_layers)
+            if i < first_dense or i in dense_set or (i + 1) % sparse_step != 0
         )
         n_sparse = n_layers - n_dense
         total_mlp = n_sparse * sparse_mlp + n_dense * dense_mlp
@@ -282,13 +334,13 @@ def extract_moe_info(config: dict[str, Any]) -> tuple[bool, int | None, int]:
     Returns:
         (is_moe, num_experts, num_layers)
 
-    ``num_local_experts`` is the standard HuggingFace key for MoE models
-    (Mixtral, Qwen3-MoE, etc.). ``num_experts`` is a fallback for some
-    non-standard configs. A model with exactly 1 expert is not considered
-    MoE (degenerate case).
+    ``num_local_experts`` (Mixtral, gpt-oss), ``num_experts`` (Qwen-MoE) and
+    ``n_routed_experts`` (DeepSeek, GLM) all count; one expert is degenerate,
+    not MoE. Read through :func:`language_config`, so ``text_config`` counts.
     """
+    config = language_config(config)
     num_layers = config.get("num_hidden_layers", 0)
-    num_experts = config.get("num_local_experts") or config.get("num_experts")
+    num_experts = _first_int(config, _EXPERT_KEYS)
     is_moe = num_experts is not None and num_experts > 1
     return is_moe, num_experts if is_moe else None, num_layers
 
@@ -343,12 +395,17 @@ def _identity_from_config(checkpoint: str, config: dict[str, Any]) -> ModelIdent
     param_b = _resolve_param_billions(checkpoint, config)
     dtype = config.get("torch_dtype", "float16")
     quantization = _extract_quantization(config)
+    is_moe, _, _ = extract_moe_info(config)
+    active_b = _estimate_params_billions(config, active=True) if is_moe else 0.0
 
     logger.debug(
-        "Introspected {}: family={}, ~{:.1f}B params, dtype={}",
+        "Introspected {}: family={}, ~{:.1f}B params, moe={}, ~{:.1f}B active, "
+        "dtype={}",
         architecture,
         family,
         param_b,
+        is_moe,
+        active_b,
         dtype,
     )
 
@@ -358,6 +415,8 @@ def _identity_from_config(checkpoint: str, config: dict[str, Any]) -> ModelIdent
         param_billions=param_b,
         dtype=dtype,
         quantization=quantization,
+        is_moe=is_moe,
+        active_param_billions=active_b or None,
     )
 
 
