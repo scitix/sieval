@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.18.0] - 2026-12-11
+
+A minor bump with no change to stored results: `RESULT_SCHEMA_VERSION` stays 1
+and `identity` stays schema 5. A task can now size its output budget against
+the window the model is served at, and a refusal of a prompt that fit fails as
+`budget_overflow` instead of scoring blank (#308). Three changes can refuse a
+resume, each naming the stage: a task that newly declares a budget
+(`inference`), an endpoint whose dialect now resolves from its `engine`
+(`inference`), and a checkpoint that now matches a different recipe (launch).
+`match_recipe` takes the checkpoint's kind.
+
 ### Added
 
 - **`report.json` says why samples failed (#305).** The `sieval` block gains `failed_by`: the `failed` samples counted by stage, then recorded `error_reason` (`{"feedback": {"exception::UngradedSample": 3}}`). Counts sum to `failed`; `iteration_limit` / `retry_limit` are under `runner`, and `retry_limit` does not record what the retries failed with (the rollback clears it). Additive: `RESULT_SCHEMA_VERSION` stays 1, no resume reads it, older reports lack the key. See `docs/guide/metrics.md`.
@@ -828,6 +839,7 @@ Mainstream benchmarks registered in `sieval/meta/index.json`:
 - Project-wide preflight (`scripts/check_preflight.py`): links, deps, tasks, datasets, imports, examples, meta-index sync, version.
 - Tooling: `ruff`, `ty`, `mypy strict`, `pytest`.
 
+[0.18.0]: https://github.com/scitix/sieval/compare/v0.17.0...v0.18.0
 [0.17.0]: https://github.com/scitix/sieval/compare/v0.16.0...v0.17.0
 [0.16.0]: https://github.com/scitix/sieval/compare/v0.15.7...v0.16.0
 [0.15.7]: https://github.com/scitix/sieval/compare/v0.15.6...v0.15.7
