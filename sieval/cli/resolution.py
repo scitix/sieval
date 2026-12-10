@@ -743,6 +743,7 @@ def validate_omitted_dialect_migration(
     engine_id: object | None,
     *,
     dialect_declared: bool,
+    launched: bool,
     input_scoring: bool = False,
 ) -> None:
     """Reject an omitted dialect where the old selector changed wire protocol.
@@ -750,14 +751,16 @@ def validate_omitted_dialect_migration(
     Before engine identity and request protocol were separated, ``engine:
     sglang`` selected the native ``/generate`` compatibility path for ``gen``
     models. Defaulting that config to OpenAI Completions would silently change
-    its wire protocol, so require the migration choice to be explicit. A root
-    whose tasks need ``input_scoring`` is exempt: :func:`default_dialect`
-    keeps it on the native path.
+    its wire protocol, so require the migration choice to be explicit.
+
+    Two roots are exempt and resolve through :func:`default_dialect`: one whose
+    tasks need ``input_scoring`` stays on the native path, and one the run does
+    not launch states ``engine`` only as a fact about what serves it.
     """
 
     if dialect_declared or model_type != "gen" or engine_id != "sglang":
         return
-    if input_scoring:
+    if input_scoring or not launched:
         return
     raise ValueError(
         f"Model '{model_name}' declares engine: sglang with type: gen but omits "

@@ -363,15 +363,25 @@ class TestDefaultDialect:
 
 
 class TestValidateOmittedDialectMigration:
-    def test_sglang_gen_without_dialect_is_refused(self):
+    def test_launched_sglang_gen_without_dialect_is_refused(self):
         with pytest.raises(ValueError, match="dialect: sglang_native"):
             validate_omitted_dialect_migration(
-                "m", "gen", "sglang", dialect_declared=False
+                "m", "gen", "sglang", dialect_declared=False, launched=True
             )
 
     def test_input_scoring_root_is_exempt(self):
         validate_omitted_dialect_migration(
-            "m", "gen", "sglang", dialect_declared=False, input_scoring=True
+            "m",
+            "gen",
+            "sglang",
+            dialect_declared=False,
+            launched=True,
+            input_scoring=True,
+        )
+
+    def test_root_the_run_does_not_launch_is_exempt(self):
+        validate_omitted_dialect_migration(
+            "m", "gen", "sglang", dialect_declared=False, launched=False
         )
 
 

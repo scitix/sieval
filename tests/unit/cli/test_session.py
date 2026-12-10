@@ -3384,7 +3384,7 @@ tasks:
 
         setup_models.assert_not_called()
 
-    def test_sglang_gen_without_dialect_fails_before_reconcile(
+    def test_launched_sglang_gen_without_dialect_fails_before_reconcile(
         self, tmp_path: Path
     ) -> None:
         config_path = self._config(
@@ -3395,6 +3395,9 @@ models:
     name: org/model
     type: gen
     engine: sglang
+    infer:
+      backend: sglang
+      checkpoint: /models/org-model
 tasks:
   completion:
     class: fake.CompletionTask
@@ -3403,7 +3406,12 @@ tasks:
     model: m
 """,
         )
-        session = EvalSession(config_path)
+        raw_plan = {
+            "backend": "sglang",
+            "checkpoint": "/models/org-model",
+            "assignments": [],
+        }
+        session = EvalSession(config_path, infer_plans={"m": raw_plan})
 
         with (
             patch(
@@ -3422,6 +3430,91 @@ tasks:
             session.prepare_prelaunch()
 
         reconcile_call.assert_not_called()
+
+    def test_realized_sglang_gen_without_dialect_is_refused(
+        self, tmp_path: Path
+    ) -> None:
+        from sieval.core.models.deployment import Deployment, Engine, ServingFacts
+
+        config_path = self._config(
+            tmp_path,
+            """
+models:
+  m:
+    name: org/model
+    type: gen
+    engine: sglang
+tasks:
+  completion:
+    class: fake.CompletionTask
+    dataset:
+      class: fake.Dataset
+    model: m
+""",
+        )
+        realized = Deployment(
+            deployment_id=None,
+            plan=None,
+            engine=Engine("sglang"),
+            engine_source="deployment",
+            api_base="http://127.0.0.1:30000/v1",
+            endpoints={},
+            topology=None,
+            metrics_url=None,
+            facts=ServingFacts(),
+        )
+        session = EvalSession(config_path, realized_deployments={"m": realized})
+
+        with (
+            patch(
+                "sieval.cli.session.resolve_task_class",
+                return_value=self.CompletionTask,
+            ),
+            pytest.raises(ValueError, match=r"engine: sglang.*omits dialect"),
+        ):
+            session.prepare_prelaunch()
+
+    _API_BASE = "    api_base: https://sglang.example/v1\n"
+
+    @pytest.mark.parametrize(
+        ("endpoint", "task", "expected"),
+        [
+            (_API_BASE, "CompletionScoringTask", "sglang_native"),
+            (_API_BASE, "CompletionTask", "openai_completions"),
+            ("", "CompletionTask", "openai_completions"),
+        ],
+        ids=["api-base-scoring", "api-base", "no-infer-plan"],
+    )
+    def test_external_sglang_engine_selects_the_default_dialect(
+        self, tmp_path: Path, endpoint: str, task: str, expected: str
+    ) -> None:
+        # The run does not launch this root, so `engine` is only a fact about
+        # what serves it; the migration guard does not apply (#306).
+        config_path = self._config(
+            tmp_path,
+            f"""
+models:
+  m:
+    name: org/model
+    type: gen
+    engine: sglang
+{endpoint}tasks:
+  t:
+    class: fake.{task}
+    dataset:
+      class: fake.Dataset
+    model: m
+""",
+        )
+        session = EvalSession(config_path)
+
+        with patch(
+            "sieval.cli.session.resolve_task_class",
+            return_value=getattr(self, task),
+        ):
+            result = session.prepare_prelaunch()
+
+        assert result.binding_plans["model:m"].dialect_id == expected
 
     @pytest.mark.parametrize("engine", ["sglagn", "vendor-engine"])
     def test_engine_identity_does_not_select_request_dialect(
