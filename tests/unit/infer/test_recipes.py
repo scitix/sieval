@@ -918,14 +918,12 @@ class TestMoeShape:
 
 
 class TestMatchRecipeKind:
-    """A MoE checkpoint matches MoE recipes only, a dense one dense only
-    (scitix/sieval#307): a MoE's size counts every expert, so the two kinds'
-    totals share one axis without sharing memory needs."""
+    """A MoE matches MoE recipes only, a dense one dense only (#307): a MoE's
+    total counts every expert, so the kinds share a size axis, not a need."""
 
     def test_160_expert_variant_gets_the_a3b_recipe_not_dense_32b(self) -> None:
-        """The reported case: a 37.3B Qwen3-MoE got the dense qwen3-32b
-        recipe and its 0.90 mem_fraction_static, then OOMed. Its active count
-        is the official A3B's, so it keeps that recipe's parsers."""
+        """The reported case: a 37.3B Qwen3-MoE took the dense qwen3-32b recipe
+        and its 0.90 mem_fraction_static, then OOMed."""
         recipe = _match(_QWEN3_MOE_160E_CONFIG)
         assert recipe is not None
         assert recipe.name == "qwen3-30b-a3b"
@@ -936,8 +934,7 @@ class TestMatchRecipeKind:
         assert recipe.name == "qwen3-30b-a3b"
 
     def test_text_config_moe_is_not_read_as_dense(self) -> None:
-        """Qwen3.6-35B-A3B used to read as a 0B dense checkpoint, and by its
-        directory's ``35B`` label got the dense qwen3-32b recipe."""
+        """Qwen3.6-35B-A3B used to read as a 0B dense checkpoint."""
         recipe = _match(_TEXT_CONFIG_MOE_CONFIG)
         assert recipe is not None
         assert recipe.moe
@@ -974,6 +971,15 @@ class TestMatchRecipeKind:
 
     def test_active_between_buckets_is_refused(self) -> None:
         assert match_recipe("qwen3", 80.0, is_moe=True, active_billions=10.0) is None
+
+    def test_a_far_heavier_moe_stays_off_the_a22b_recipe(self) -> None:
+        """qwen3-235b-a22b states no measured weight size, so its total bound
+        keeps a far heavier MoE with the same active count away."""
+        assert match_recipe("qwen3", 891.9, is_moe=True, active_billions=19.0) is None
+
+    def test_miss_names_the_candidates_skipped_without_an_active_count(self) -> None:
+        output = _capture_logs(lambda: match_recipe("qwen3", 30.5, is_moe=True))
+        assert "skipped, active count unknown: qwen3-30b-a3b" in output
 
     def test_unknown_active_cannot_match_an_active_range(self) -> None:
         assert match_recipe("qwen3", 30.5, is_moe=True) is None
@@ -1012,6 +1018,15 @@ class TestMatchRecipeKind:
     def test_active_range_must_be_a_pair(self) -> None:
         with pytest.raises(ValueError, match="active_range"):
             _parse_recipe("test-a3b", {"moe": True, "active_range": "2-5"})
+
+    def test_active_range_must_be_ordered(self) -> None:
+        """An inverted pair would match nothing and fail silently."""
+        with pytest.raises(ValueError, match="low < high"):
+            _parse_recipe("test-a3b", {"moe": True, "active_range": [5, 2]})
+
+    def test_active_range_rejects_bools(self) -> None:
+        with pytest.raises(ValueError, match="active_range"):
+            _parse_recipe("test-a3b", {"moe": True, "active_range": [True, 5]})
 
 
 class TestHeavierWeightsWarning:

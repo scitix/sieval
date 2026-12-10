@@ -4,10 +4,8 @@ Recipe registry: load, match, and resolve infer recipes.
 Supports two-level matching:
   1. Family match: model architecture → recipe YAML file (e.g. qwen3 → qwen.yaml)
   2. Size match: parameter count → size bucket within that file (e.g. ~4B → qwen3-4b),
-     among the recipes of the checkpoint's kind only: a recipe declaring
-     ``moe: true`` serves MoE checkpoints, any other recipe dense ones. A MoE
-     recipe may also bound the active count (``active_range``), which a
-     variant with more experts keeps while its total grows.
+     among recipes of the checkpoint's kind (``moe``), by total and, for a MoE,
+     by active count (``active_range``).
 
 A matched recipe carries two independent param layers, resolved separately and
 merged by the caller (capabilities last):
@@ -117,14 +115,11 @@ class Recipe:
         name: Recipe name (e.g. "qwen3-8b")
         size_range: [min_b, max_b) parameter count range in billions
         moe: Whether the recipe serves mixture-of-experts checkpoints.
-            ``size_range`` counts every expert, so MoE and dense buckets of
-            one family may overlap; matching only considers the checkpoint's
-            own kind.
-        active_range: [min_b, max_b) of a MoE's parameters used per token,
-            or None. A checkpoint matches only when both ranges hold it.
-        measured_weight_gb: The checkpoint weight size, in GB, the memory
-            settings were measured on, or None. A heavier checkpoint gets a
-            warning: those settings are a starting point, not a guarantee.
+            ``size_range`` counts every expert, so kinds may overlap.
+        active_range: [min_b, max_b) of a MoE's parameters used per token, or
+            None; both ranges must hold the checkpoint.
+        measured_weight_gb: Weight size in GB the memory settings were
+            measured on, or None. A heavier checkpoint is warned.
         hardware: Per-hardware, per-precision, per-framework perf/memory
             params, e.g. {"H100-80G": {"bf16": {"vllm": {"dtype": ...}}}}
         capabilities: Per-model-type, per-framework behavior params (parsers,
@@ -202,16 +197,29 @@ def _parse_recipe(name: str, raw: dict[str, object]) -> Recipe:
     if raw_active is not None:
         if not raw_moe:
             raise ValueError(f"Recipe {name!r} declares active_range but not moe.")
-        if not (
-            isinstance(raw_active, list)
-            and len(raw_active) == 2
-            and all(isinstance(v, (int, float)) for v in raw_active)
+        if not (isinstance(raw_active, list) and len(raw_active) == 2):
+            raise ValueError(
+                f"Recipe {name!r} declares active_range: {raw_active!r}; "
+                "expected [low, high]."
+            )
+        lo_raw, hi_raw = raw_active
+        if (
+            isinstance(lo_raw, bool)
+            or isinstance(hi_raw, bool)
+            or not isinstance(lo_raw, (int, float))
+            or not isinstance(hi_raw, (int, float))
         ):
             raise ValueError(
                 f"Recipe {name!r} declares active_range: {raw_active!r}; "
                 "expected [low, high]."
             )
-        active_range = (float(raw_active[0]), float(raw_active[1]))
+        lo, hi = float(lo_raw), float(hi_raw)
+        if lo >= hi:
+            raise ValueError(
+                f"Recipe {name!r} declares active_range: {raw_active!r}; "
+                "expected low < high."
+            )
+        active_range = (lo, hi)
 
     raw_measured = raw.get("measured_weight_gb")
     if raw_measured is not None and (
@@ -387,21 +395,15 @@ def match_recipe(
 
     Args:
         family: Model family name (e.g. "qwen3")
-        param_billions: Approximate parameter count in billions, every
-            expert counted for a MoE checkpoint
-        is_moe: Whether the checkpoint is mixture-of-experts. Only recipes
-            whose ``moe`` equals it are candidates: a MoE's total can fall in
-            a dense bucket (a 37B Qwen3-MoE in ``qwen3-32b``), and a dense
-            estimate in a MoE one, and neither recipe fits the other kind.
-        active_billions: A MoE's parameters used per token. A recipe
-            declaring ``active_range`` matches only when it holds them, so
-            a 160-expert Qwen3-MoE (37B total, 3B active) matches
-            ``qwen3-30b-a3b`` while a 22B-active one does not.
+        param_billions: Approximate total count, every expert counted
+        is_moe: The checkpoint's kind. Only recipes whose ``moe`` equals it are
+            candidates: a MoE total can fall in a dense bucket and vice versa.
+        active_billions: A MoE's per-token parameters. A recipe declaring
+            ``active_range`` matches only when it holds them.
 
     Returns:
-        Matching Recipe, or None if no match found.
-        Returns None (instead of guessing) when the checkpoint falls
-        outside every range of its kind — fail early, fail loudly.
+        The matching Recipe, or None when no recipe of its kind holds the
+        checkpoint — fail early, fail loudly.
     """
     family_recipes = load_family_recipes(family)
     if not family_recipes:
@@ -418,12 +420,14 @@ def match_recipe(
         )
         return None
 
+    skipped_unknown_active: list[str] = []
     for recipe in candidates:
         lo, hi = recipe.size_range
         if not lo <= param_billions < hi:
             continue
         if recipe.active_range is not None:
             if active_billions is None:
+                skipped_unknown_active.append(recipe.name)
                 continue
             alo, ahi = recipe.active_range
             if not alo <= active_billions < ahi:
@@ -439,25 +443,30 @@ def match_recipe(
         return recipe
 
     # No exact match — report available ranges and return None (fail early)
+    unknown = (
+        f"; skipped, active count unknown: {', '.join(skipped_unknown_active)}"
+        if skipped_unknown_active
+        else ""
+    )
     logger.warning(
-        "No size match for {:.1f}B {} params{} in family {!r}. Available {}: {}",
+        "No size match for {:.1f}B {} params{} in family {!r}. Available {}: {}{}",
         param_billions,
         kind,
         f" ({active_billions:.1f}B active)" if active_billions else "",
         family,
         kind,
         ", ".join(_describe_ranges(r) for r in candidates),
+        unknown,
     )
     return None
 
 
 def heavier_weights_warning(recipe: Recipe, weight_bytes: int | None) -> str | None:
-    """A warning when *weight_bytes* exceed what *recipe*'s memory settings
-    were measured on; ``None`` when they do not, or either is unknown.
+    """Warn when *weight_bytes* exceed what *recipe*'s settings were measured on.
 
-    The settings stay as the recipe states them: how much room CUDA graphs and
-    activations need beside heavier weights is measured on the hardware, not
-    derived here. The warning tells the user to watch the first launch.
+    ``None`` when they do not, or either is unknown. The settings stay as
+    stated: the room CUDA graphs and activations need beside heavier weights is
+    measured on the hardware, not derived here.
     """
     if recipe.measured_weight_gb is None or weight_bytes is None:
         return None

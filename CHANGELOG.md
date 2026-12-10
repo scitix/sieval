@@ -9,7 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
-- **Recipe auto-selection keeps MoE and dense checkpoints apart (#307).** A checkpoint is MoE when its `config.json` names routed experts (`num_experts`, `num_local_experts` or `n_routed_experts`), now also under `text_config`; a multimodal MoE such as Qwen3.6-35B-A3B used to read as dense with no size. A MoE matches only `moe: true` recipes, and the Qwen3 MoE recipes match on active parameters (`active_range`): a 160-expert Qwen3-MoE (37B total, 3B active) used to get the dense `qwen3-32b` recipe and now gets `qwen3-30b-a3b`. A checkpoint heavier than the one a recipe's memory settings were measured on (`measured_weight_gb`) logs a warning; set the memory fraction in `overrides` if it runs out of memory. A Qwen3-32B without a size label now gets `qwen3-32b` instead of `qwen3-30b-a3b`. A resumed run whose checkpoint now matches a different recipe is refused at launch; MoE checkpoints under `text_config` may also get expert parallelism they did not before.
+- **Recipe auto-selection keeps MoE and dense checkpoints apart (#307).** A checkpoint is MoE when its `config.json` names routed experts (`num_experts`, `num_local_experts` or `n_routed_experts`), top-level or under `text_config`; a multimodal MoE used to read as dense with no size. A MoE matches only `moe: true` recipes, and the Qwen3 MoE recipes match on active parameters (`active_range`), so a 160-expert Qwen3-MoE (37B total, 3B active) gets `qwen3-30b-a3b` instead of the dense `qwen3-32b`. A checkpoint heavier than the one a recipe's memory settings were measured on (`measured_weight_gb`) logs a warning. A resumed run whose checkpoint now matches a different recipe is refused at launch.
+
+### Changed
+
+- **`match_recipe` takes the checkpoint's kind.** `is_moe` is required and `active_billions` optional; callers go through `match_identity(identity)` (`sieval.infer.topology.resolver`).
 
 ### Added
 
