@@ -755,8 +755,7 @@ def validate_omitted_dialect_migration(
 
     Two roots are exempt and resolve through :func:`default_dialect`: one whose
     tasks need ``input_scoring`` stays on the native path, and one the run does
-    not launch (an external endpoint) states ``engine`` only as a fact about
-    what serves it, so a generated endpoint config can always state it.
+    not launch states ``engine`` only as a fact about what serves it.
     """
 
     if dialect_declared or model_type != "gen" or engine_id != "sglang":

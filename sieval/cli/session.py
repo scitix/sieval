@@ -2240,12 +2240,10 @@ class EvalSession:
         return dataclasses.replace(binding, dialect_id=dialect_id)
 
     def _launches_root(self, root_name: str) -> bool:
-        """Whether this run serves *root_name* itself: it has an ``infer``
-        plan or a deployment, rather than an external endpoint."""
-        return (
-            root_name in (self._infer_plans or {})
-            or root_name in self._realized_deployments
-            or root_name in self._legacy_endpoint_map
+        """Whether this run serves *root_name* itself, rather than binding an
+        external endpoint."""
+        return root_name in (self._infer_plans or {}) or (
+            root_name in self._realized_deployments
         )
 
     def _root_engine_id(

@@ -296,7 +296,8 @@ known. It is a label, not compared on resume.
 A `gen` model served by SGLang with no `dialect:` gets `sglang_native` when a
 task scores input: SGLang's `/v1/completions` cannot. `/generate` has no
 per-request `seed`, so an explicit one is refused; a managed engine pins
-`--random-seed` instead.
+`--random-seed` instead. An external endpoint (no `infer` plan) may state
+`engine` the same way; the default follows from it.
 
 A vLLM `gen` model keeps `openai_completions` unless it sets `dialect:
 vllm_native`, which posts to the same `/v1/completions` with vLLM's own

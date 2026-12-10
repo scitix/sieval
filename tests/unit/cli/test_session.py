@@ -3431,6 +3431,49 @@ tasks:
 
         reconcile_call.assert_not_called()
 
+    def test_realized_sglang_gen_without_dialect_is_refused(
+        self, tmp_path: Path
+    ) -> None:
+        from sieval.core.models.deployment import Deployment, Engine, ServingFacts
+
+        config_path = self._config(
+            tmp_path,
+            """
+models:
+  m:
+    name: org/model
+    type: gen
+    engine: sglang
+tasks:
+  completion:
+    class: fake.CompletionTask
+    dataset:
+      class: fake.Dataset
+    model: m
+""",
+        )
+        realized = Deployment(
+            deployment_id=None,
+            plan=None,
+            engine=Engine("sglang"),
+            engine_source="deployment",
+            api_base="http://127.0.0.1:30000/v1",
+            endpoints={},
+            topology=None,
+            metrics_url=None,
+            facts=ServingFacts(),
+        )
+        session = EvalSession(config_path, realized_deployments={"m": realized})
+
+        with (
+            patch(
+                "sieval.cli.session.resolve_task_class",
+                return_value=self.CompletionTask,
+            ),
+            pytest.raises(ValueError, match=r"engine: sglang.*omits dialect"),
+        ):
+            session.prepare_prelaunch()
+
     _API_BASE = "    api_base: https://sglang.example/v1\n"
 
     @pytest.mark.parametrize(
@@ -3445,8 +3488,8 @@ tasks:
     def test_external_sglang_engine_selects_the_default_dialect(
         self, tmp_path: Path, endpoint: str, task: str, expected: str
     ) -> None:
-        # A root the run does not launch states engine as a fact about what
-        # serves it; the migration guard does not apply (#306).
+        # The run does not launch this root, so `engine` is only a fact about
+        # what serves it; the migration guard does not apply (#306).
         config_path = self._config(
             tmp_path,
             f"""
