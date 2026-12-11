@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- **Provider responses accept additive metadata (#319).** OpenAI Responses, Anthropic Messages, Google GenAI and Google Interactions validate the fields they consume without rejecting unrelated response fields. Native continuation payloads retain provider metadata. Anthropic and Interactions streams ignore unknown event types while still requiring valid terminal events and rejecting malformed known events. Unknown content types and invalid known field values remain errors.
+- **Responses assistant phases select the final answer (#319).** `commentary` stays in native conversation history but is excluded from answer text, citations and logprobs; `final_answer`, an absent phase and `null` retain ordinary answer semantics. Both phases are replayed on continuation, including responses without reasoning. Invalid phases and phases on non-assistant history are rejected.
+
+### Changed
+
+- **`RESULT_SCHEMA_VERSION` is now 2.** Phase-aware answer extraction can change grading results, and core dialect code is outside stage identity walks. Resuming a schema-1 result directory is refused rather than silently keeping results produced under the old semantics. Start a fresh directory or use the SiEval build that wrote it. `IDENTITY_SCHEMA` stays 5.
+
 ## [0.18.0] - 2026-12-11
 
 A minor bump with no change to stored results: `RESULT_SCHEMA_VERSION` stays 1

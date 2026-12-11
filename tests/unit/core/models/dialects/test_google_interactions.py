@@ -1378,11 +1378,6 @@ class TestResponseLifting:
                 id="unsupported-step",
             ),
             pytest.param(
-                {"steps": [{**_model_output("x"), "id": "s"}]},
-                r"unsupported field\(s\)",
-                id="model-output-extra",
-            ),
-            pytest.param(
                 {"steps": [{"type": "model_output", "content": "x"}]},
                 "content must be an array",
                 id="content-str",
@@ -1398,18 +1393,6 @@ class TestResponseLifting:
                 },
                 "unsupported type 'image'",
                 id="image-output",
-            ),
-            pytest.param(
-                {
-                    "steps": [
-                        {
-                            "type": "model_output",
-                            "content": [{"type": "text", "text": "x", "bogus": 1}],
-                        }
-                    ]
-                },
-                r"unsupported field\(s\)",
-                id="content-extra",
             ),
             pytest.param(
                 {
@@ -1466,11 +1449,6 @@ class TestResponseLifting:
                 id="text-int",
             ),
             pytest.param(
-                {"steps": [{**_thought(), "bogus": 1}]},
-                r"unsupported field\(s\)",
-                id="thought-extra",
-            ),
-            pytest.param(
                 {"steps": [{"type": "thought", "signature": 5}]},
                 "signature must be a string",
                 id="signature-int",
@@ -1488,18 +1466,6 @@ class TestResponseLifting:
                 },
                 "not a plain text summary",
                 id="summary-image",
-            ),
-            pytest.param(
-                {
-                    "steps": [
-                        {
-                            "type": "thought",
-                            "summary": [{"type": "text", "text": "x", "extra": 1}],
-                        }
-                    ]
-                },
-                "not a plain text summary",
-                id="summary-extra",
             ),
             pytest.param(
                 {
@@ -2767,7 +2733,7 @@ class TestStreaming:
             ),
             pytest.param(
                 [_created(), {"event_type": "mystery"}],
-                "unsupported event_type 'mystery'",
+                "ended without interaction.completed",
                 id="unsupported-event",
             ),
             pytest.param(
@@ -3848,7 +3814,7 @@ class TestStreamedHostedToolsAndAnnotations:
             ("url_context_result", {"arguments": {}}),
         ],
     )
-    async def test_a_whole_value_delta_may_not_set_unrelated_fields(
+    async def test_metadata_does_not_replace_a_whole_value_deltas_required_id(
         self, delta_type: str, extra: dict[str, object]
     ) -> None:
         events = _sse(
@@ -3859,7 +3825,7 @@ class TestStreamedHostedToolsAndAnnotations:
             _completed(),
             _DONE,
         )
-        with pytest.raises(OutputContractError, match="unsupported field"):
+        with pytest.raises(OutputContractError, match="must be a non-empty string"):
             await _run(
                 _stream(events),
                 self._streaming(

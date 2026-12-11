@@ -587,12 +587,16 @@ def _tool_result_annotation_error(item: Mapping[str, object], path: str) -> str 
     return None
 
 
-def _tool_result_content_error(item: Mapping[str, object], path: str) -> str | None:
+def _tool_result_content_error(
+    item: Mapping[str, object], path: str, *, allow_metadata: bool = False
+) -> str | None:
     """Why one array entry cannot be a ``function_result`` content block."""
 
     kind = item.get("type")
     if kind == "text":
-        if set(item) - _TEXT_CONTENT_KEYS or not isinstance(item.get("text"), str):
+        if (not allow_metadata and set(item) - _TEXT_CONTENT_KEYS) or not isinstance(
+            item.get("text"), str
+        ):
             return f"{path} is not a valid text content block"
         if "annotations" not in item:
             return None
@@ -608,7 +612,7 @@ def _tool_result_content_error(item: Mapping[str, object], path: str) -> str | N
                 return error
         return None
     if kind == "image":
-        if set(item) - _IMAGE_CONTENT_KEYS:
+        if not allow_metadata and set(item) - _IMAGE_CONTENT_KEYS:
             return f"{path} is not a valid image content block"
         for field_name in ("data", "uri"):
             if field_name in item and not isinstance(item[field_name], str):
@@ -631,7 +635,9 @@ def _tool_result_content_error(item: Mapping[str, object], path: str) -> str | N
     return f"{path} has content type {kind!r}; only text and image blocks are accepted"
 
 
-def _tool_result_error(result: JSONValue) -> str | None:
+def _tool_result_error(
+    result: JSONValue, *, allow_metadata: bool = False
+) -> str | None:
     """Why ``result`` cannot be a ``function_result.result``, if it cannot.
 
     The wire accepts a string, an object, or an array of text/image content
@@ -650,7 +656,9 @@ def _tool_result_error(result: JSONValue) -> str | None:
         path = f"function result[{index}]"
         if not isinstance(raw, dict):
             return f"{path} must be a text or image content object"
-        error = _tool_result_content_error(cast(Mapping[str, object], raw), path)
+        error = _tool_result_content_error(
+            cast(Mapping[str, object], raw), path, allow_metadata=allow_metadata
+        )
         if error is not None:
             return error
     return None
@@ -669,33 +677,25 @@ def _function_result_step(part: ToolResultPart) -> dict[str, JSONValue]:
     return step
 
 
-_OPAQUE_STEP_KEYS = {
-    "user_input": frozenset({"type", "content"}),
-    "model_output": frozenset({"type", "content", "error"}),
-    "thought": frozenset({"type", "signature", "summary"}),
-    "function_call": frozenset({"type", "id", "name", "arguments", "signature"}),
-    "function_result": frozenset(
-        {"type", "call_id", "name", "result", "is_error", "signature"}
-    ),
-    "google_search_call": frozenset(
-        {"type", "id", "arguments", "search_type", "signature"}
-    ),
-    "google_search_result": frozenset(
-        {"type", "call_id", "result", "is_error", "signature"}
-    ),
-    "url_context_call": frozenset({"type", "id", "arguments", "signature"}),
-    "url_context_result": frozenset(
-        {"type", "call_id", "result", "is_error", "signature"}
-    ),
-}
+_OPAQUE_STEP_TYPES = frozenset(
+    {
+        "user_input",
+        "model_output",
+        "thought",
+        "function_call",
+        "function_result",
+        "google_search_call",
+        "google_search_result",
+        "url_context_call",
+        "url_context_result",
+    }
+)
 
 
 def _opaque_step_error(step: Mapping[str, JSONValue], path: str) -> str | None:
     kind = step.get("type")
-    if not isinstance(kind, str) or kind not in _OPAQUE_STEP_KEYS:
+    if not isinstance(kind, str) or kind not in _OPAQUE_STEP_TYPES:
         return f"{path}.type is unsupported"
-    if set(step) - _OPAQUE_STEP_KEYS[kind]:
-        return f"{path} has unsupported fields"
     if "signature" in step and not isinstance(step["signature"], str):
         return f"{path}.signature must be a string"
     if kind in {"user_input", "model_output", "thought"}:
@@ -713,7 +713,9 @@ def _opaque_step_error(step: Mapping[str, JSONValue], path: str) -> str | None:
                 return f"{item_path} must be an object"
             if kind == "thought" and item.get("type") != "text":
                 return f"{item_path} must be text"
-            if error := _tool_result_content_error(item, item_path):
+            if error := _tool_result_content_error(
+                item, item_path, allow_metadata=True
+            ):
                 return error
         return None
     identifier = "id" if kind.endswith("_call") else "call_id"
@@ -738,7 +740,7 @@ def _opaque_step_error(step: Mapping[str, JSONValue], path: str) -> str | None:
         if "is_error" in step and not isinstance(step["is_error"], bool):
             return f"{path}.is_error must be a boolean"
         if kind == "function_result":
-            if error := _tool_result_error(step["result"]):
+            if error := _tool_result_error(step["result"], allow_metadata=True):
                 return f"{path}: {error}"
         elif not step.get("is_error", False) and not isinstance(step["result"], list):
             return f"{path}.result must be an array"
@@ -1841,9 +1843,6 @@ def _status_error(status: str, reply: Mapping[str, object]) -> str:
 def _thought_summary(step: Mapping[str, object], path: str) -> list[str]:
     """Extract Content text; any separators must come from the provider."""
 
-    extra = set(step) - {"type", "signature", "summary"}
-    if extra:
-        raise OutputContractError(f"{path} has unsupported field(s) {sorted(extra)}")
     signature = step.get("signature")
     if signature is not None and not isinstance(signature, str):
         raise OutputContractError(f"{path}.signature must be a string")
@@ -1854,7 +1853,7 @@ def _thought_summary(step: Mapping[str, object], path: str) -> list[str]:
     for index, raw_item in enumerate(_array(raw_summary, f"{path}.summary")):
         item = _mapping(raw_item, f"{path}.summary[{index}]")
         text = item.get("text")
-        if item.get("type") != "text" or set(item) - {"type", "text"}:
+        if item.get("type") != "text":
             raise OutputContractError(
                 f"{path}.summary[{index}] is not a plain text summary"
             )
@@ -1904,9 +1903,6 @@ def _check_span(item: Mapping[str, object], path: str) -> None:
 def _content_text(item: Mapping[str, object], path: str) -> str:
     if item.get("type") != "text":
         raise OutputContractError(f"{path} has unsupported type {item.get('type')!r}")
-    extra = set(item) - {"type", "text", "annotations"}
-    if extra:
-        raise OutputContractError(f"{path} has unsupported field(s) {sorted(extra)}")
     text = item.get("text")
     if not isinstance(text, str):
         raise OutputContractError(f"{path}.text must be a string")
@@ -2041,11 +2037,6 @@ class _LiftState:
         self.native_steps.append(copy_json_value(step, path))
 
     def _model_output(self, step: Mapping[str, object], path: str) -> None:
-        extra = set(step) - {"type", "content", "error"}
-        if extra:
-            raise OutputContractError(
-                f"{path} has unsupported field(s) {sorted(extra)}"
-            )
         if step.get("error") is not None:
             raise OutputContractError(f"{path} carries an error result")
         content = step.get("content")
@@ -2069,11 +2060,6 @@ class _LiftState:
                     self.citations.append(citation)
 
     def _function_call(self, step: Mapping[str, object], path: str) -> None:
-        extra = set(step) - {"type", "id", "name", "arguments", "signature"}
-        if extra:
-            raise OutputContractError(
-                f"{path} has unsupported field(s) {sorted(extra)}"
-            )
         call_id = step.get("id")
         name = step.get("name")
         arguments = step.get("arguments")
@@ -2112,11 +2098,6 @@ class _LiftState:
             raise OutputContractError(
                 f"Interactions returned an unrequested {kind} call"
             )
-        extra = set(step) - {"type", "id", "arguments", "signature", "search_type"}
-        if extra:
-            raise OutputContractError(
-                f"{path} has unsupported field(s) {sorted(extra)}"
-            )
         call_id = step.get("id")
         arguments = step.get("arguments")
         if not isinstance(call_id, str) or not call_id:
@@ -2137,11 +2118,6 @@ class _LiftState:
         )
 
     def _hosted_result(self, step: Mapping[str, object], path: str, kind: str) -> None:
-        extra = set(step) - {"type", "call_id", "result", "is_error", "signature"}
-        if extra:
-            raise OutputContractError(
-                f"{path} has unsupported field(s) {sorted(extra)}"
-            )
         call_id = step.get("call_id")
         if not isinstance(call_id, str) or not call_id:
             raise OutputContractError(f"{path}.call_id must be a non-empty string")
@@ -2272,15 +2248,14 @@ def _stream_event(payload: str) -> dict[str, object]:
     return dict(_mapping(raw, "Interactions stream event"))
 
 
-#: Delta types that carry a whole value for their step, with the fields each
-#: may set.  Everything else a delta can do (text, arguments, signature,
-#: summary, annotations) is an incremental append handled in ``_apply_delta``.
-_WHOLE_VALUE_DELTAS = MappingProxyType(
+#: Whole-value deltas retain additive metadata; incremental text, arguments,
+#: signature, summary and annotations are appended in ``_apply_delta``.
+_WHOLE_VALUE_DELTAS = frozenset(
     {
-        "google_search_call": frozenset({"arguments", "signature"}),
-        "google_search_result": frozenset({"result", "is_error", "signature"}),
-        "url_context_call": frozenset({"arguments", "signature"}),
-        "url_context_result": frozenset({"result", "is_error", "signature"}),
+        "google_search_call",
+        "google_search_result",
+        "url_context_call",
+        "url_context_result",
     }
 )
 
@@ -2394,12 +2369,6 @@ class _StreamState:
             cast(list[object], summary).append(dict(content))
             return
         if kind in _WHOLE_VALUE_DELTAS:
-            allowed = _WHOLE_VALUE_DELTAS[kind]
-            extra = set(delta) - allowed - {"type"}
-            if extra:
-                raise OutputContractError(
-                    f"stream {kind} delta has unsupported field(s) {sorted(extra)}"
-                )
             step.update({key: value for key, value in delta.items() if key != "type"})
             return
         if kind == "text_annotation_delta":
@@ -2538,6 +2507,21 @@ def _merge_stream(
     done = False
     for event in events:
         event_type = event.get("event_type")
+        if not isinstance(event_type, str) or not event_type:
+            raise OutputContractError("stream event has no event_type")
+        if event_type not in {
+            "interaction.created",
+            "interaction.status_update",
+            "error",
+            "interaction.completed",
+            "done",
+            "step.start",
+            "step.delta",
+            "step.stop",
+        }:
+            # Unknown diagnostics cannot substitute for a terminal interaction
+            # or finish a partial step; those checks still run below.
+            continue
         if done:
             raise OutputContractError(
                 "Interactions stream sent an event after its terminal marker"
@@ -2580,10 +2564,6 @@ def _merge_stream(
                     "Interactions stream sent a step after interaction.completed"
                 )
             steps.consume(event)
-        else:
-            raise OutputContractError(
-                f"stream emitted unsupported event_type {event_type!r}"
-            )
     if terminal is None:
         raise OutputContractError(
             "Interactions stream ended without interaction.completed"

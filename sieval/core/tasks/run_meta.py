@@ -101,7 +101,7 @@ from .services import SERVICE_ENDPOINT_ENV, ServiceIdentity
 #: ``result_schema_version``; a resume refuses any other. Bump it for a layout
 #: change older directories cannot be read under, or for a core change that
 #: alters results: the grader walk skips ``sieval.core``, so nothing else sees it.
-RESULT_SCHEMA_VERSION = 1
+RESULT_SCHEMA_VERSION = 2
 
 #: Version of the ``identity`` block's layout. A digest computed differently is
 #: not a layout change: it reruns one stage, a new schema would discard them all.
