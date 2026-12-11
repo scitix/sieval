@@ -1003,7 +1003,9 @@ class _ResponsesLogprobsVerifier:
 def _plain_json(value: object, path: str) -> JSONValue:
     model_dump = getattr(value, "model_dump", None)
     if callable(model_dump):
-        value = model_dump(mode="json", exclude_none=True)
+        # Omit SDK-invented defaults, not explicit provider nulls. Null-valued
+        # extension fields must survive the same opaque replay as other metadata.
+        value = model_dump(mode="json", exclude_unset=True)
     if value is None or isinstance(value, str | int | bool):
         return value
     if isinstance(value, float):

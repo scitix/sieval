@@ -163,6 +163,7 @@ async def test_responses_phase_selects_answer_and_replays_complete_history(
             {"type": "output_text", "text": "Checking the answer. ", "annotations": []}
         ],
         "vendor_extension": {"audit": "preserve"},
+        "future_flag": None,
     }
     final = {
         "id": "msg_final",
