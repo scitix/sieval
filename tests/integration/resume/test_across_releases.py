@@ -1,4 +1,4 @@
-"""Result directories written by released SiEval resume under the next release.
+"""Historical stage identities migrate within a compatible result schema.
 
 The fixtures are ``human_eval_0shot_gen`` task directories that SiEval 0.10.0,
 0.10.2 and 0.11.0 wrote for five HumanEval problems against a fake model.
