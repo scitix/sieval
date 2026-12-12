@@ -2303,10 +2303,6 @@ class TestPreflightRejections:
                 '"id":"rs_2","summary":[],"encrypted_content":"opaque"}]}'
             ),
             pytest.param(
-                _opaque_reasoning_continuation(unknown=None),
-                id="reasoning-item-unknown-null-field",
-            ),
-            pytest.param(
                 _opaque_reasoning_continuation(summary="bad"),
                 id="reasoning-summary-not-list",
             ),
@@ -2315,12 +2311,6 @@ class TestPreflightRejections:
                     summary=[{"type": "reasoning_text", "text": "bad"}]
                 ),
                 id="reasoning-summary-wrong-type",
-            ),
-            pytest.param(
-                _opaque_reasoning_continuation(
-                    summary=[{"type": "summary_text", "text": "ok", "extra": None}]
-                ),
-                id="reasoning-summary-extra-field",
             ),
             pytest.param(
                 _opaque_reasoning_continuation(
@@ -2337,12 +2327,6 @@ class TestPreflightRejections:
                     content=[{"type": "summary_text", "text": "bad"}]
                 ),
                 id="reasoning-content-wrong-type",
-            ),
-            pytest.param(
-                _opaque_reasoning_continuation(
-                    content=[{"type": "reasoning_text", "text": "ok", "extra": None}]
-                ),
-                id="reasoning-content-extra-field",
             ),
             pytest.param(
                 _opaque_reasoning_continuation(status=1),

@@ -85,7 +85,7 @@ _SUPPORTED_IMAGE_MEDIA_TYPES = frozenset(
 _SUPPORTED_IMAGE_DETAILS = frozenset({"auto", "high", "low", "original"})
 _OPAQUE_CONTINUATION_VERSION = 2
 
-# Keep the accepted wire vocabulary local instead of deriving it from the SDK.
+# Keep the consumed wire vocabulary local instead of deriving it from the SDK.
 # AsyncOpenAI uses lenient response construction by default, so an unknown
 # provider shape can be coerced into a known SDK model instead of being rejected;
 # opaque continuation replay bypasses SDK parsing entirely.  Value-identical
@@ -104,20 +104,10 @@ _HISTORY_ITEM_TYPES = frozenset(
         "web_search_call",
     }
 )
-_MESSAGE_ITEM_KEYS = frozenset({"type", "id", "role", "status", "content"})
 _MESSAGE_ROLES = frozenset({"system", "developer", "user", "assistant"})
+_MESSAGE_PHASES = frozenset({"commentary", "final_answer"})
 _MESSAGE_ITEM_STATUSES = frozenset({"in_progress", "completed", "incomplete"})
 _TERMINAL_ITEM_STATUSES = frozenset({"completed", "incomplete"})
-_FUNCTION_CALL_ITEM_KEYS = frozenset(
-    {"type", "id", "call_id", "name", "arguments", "status"}
-)
-_FUNCTION_CALL_OUTPUT_ITEM_KEYS = frozenset(
-    {"type", "id", "call_id", "output", "status"}
-)
-_WEB_SEARCH_ITEM_KEYS = frozenset({"type", "id", "status", "action"})
-_INPUT_TEXT_PART_KEYS = frozenset({"type", "text"})
-_INPUT_IMAGE_PART_KEYS = frozenset({"type", "image_url", "detail"})
-_OUTPUT_TEXT_PART_KEYS = frozenset({"type", "text", "annotations", "logprobs"})
 _MISSING = object()
 
 
@@ -735,7 +725,7 @@ def _decode_opaque_continuation(value: str) -> list[dict[str, JSONValue]]:
     if not isinstance(items, list) or not items:
         raise DialectError("Responses opaque continuation has no history items")
     result: list[dict[str, JSONValue]] = []
-    saw_reasoning = False
+    saw_replay_state = False
     for index, item in enumerate(items):
         try:
             payload = _history_item_payload(
@@ -747,10 +737,15 @@ def _decode_opaque_continuation(value: str) -> list[dict[str, JSONValue]]:
             raise DialectError(
                 f"invalid Responses opaque continuation item {index}: {exc}"
             ) from exc
-        saw_reasoning |= payload["type"] == "reasoning"
+        saw_replay_state |= payload["type"] == "reasoning" or (
+            payload["type"] == "message" and payload.get("phase") is not None
+        )
         result.append(payload)
-    if not saw_reasoning:
-        raise DialectError("Responses opaque continuation has no reasoning item")
+    if not saw_replay_state:
+        raise DialectError(
+            "Responses opaque continuation has no reasoning item "
+            "or phased assistant message"
+        )
     return result
 
 
@@ -874,7 +869,11 @@ def _verification_continuation_items(value: str) -> list[JSONValue]:
         if not isinstance(copied, dict):
             raise TypeError("opaque continuation item must be an object")
         if copied.get("type") == "reasoning":
-            copied = {key: item for key, item in copied.items() if item is not None}
+            copied = {
+                key: item
+                for key, item in copied.items()
+                if item is not None or key not in _REASONING_ITEM_KEYS
+            }
         expected.append(copied)
     return expected
 
@@ -1007,7 +1006,9 @@ class _ResponsesLogprobsVerifier:
 def _plain_json(value: object, path: str) -> JSONValue:
     model_dump = getattr(value, "model_dump", None)
     if callable(model_dump):
-        value = model_dump(mode="json", exclude_none=True)
+        # Omit SDK-invented defaults, not explicit provider nulls. Null-valued
+        # extension fields must survive the same opaque replay as other metadata.
+        value = model_dump(mode="json", exclude_unset=True)
     if value is None or isinstance(value, str | int | bool):
         return value
     if isinstance(value, float):
@@ -1056,12 +1057,7 @@ def _validate_reasoning_text_parts(
         part_path = f"{path}[{part_index}]"
         if not isinstance(part, dict):
             raise OutputContractError(f"{part_path} must be an object")
-        unknown = set(part) - _REASONING_TEXT_PART_KEYS
-        if unknown:
-            raise OutputContractError(
-                f"{part_path} has unsupported field(s): " + ", ".join(sorted(unknown))
-            )
-        if set(part) != _REASONING_TEXT_PART_KEYS:
+        if not _REASONING_TEXT_PART_KEYS.issubset(part):
             raise OutputContractError(f"{part_path} requires type and text")
         if part["type"] != expected_type:
             raise OutputContractError(f"{part_path}.type must be {expected_type!r}")
@@ -1073,13 +1069,13 @@ def _reasoning_payload(raw: object, index: int) -> dict[str, JSONValue]:
     raw_payload = _plain_json(raw, f"response.output[{index}]")
     if not isinstance(raw_payload, dict) or raw_payload.get("type") != "reasoning":
         raise OutputContractError("reasoning output item has invalid shape")
-    unknown = set(raw_payload) - _REASONING_ITEM_KEYS
-    if unknown:
-        raise OutputContractError(
-            "reasoning output item has unsupported field(s): "
-            + ", ".join(sorted(unknown))
-        )
-    payload = {key: value for key, value in raw_payload.items() if value is not None}
+    # Ignore nullable known defaults, but retain opaque extension metadata,
+    # including nulls, when the provider's items are replayed on the next turn.
+    payload = {
+        key: value
+        for key, value in raw_payload.items()
+        if value is not None or key not in _REASONING_ITEM_KEYS
+    }
     item_id = payload.get("id")
     if not isinstance(item_id, str) or not item_id:
         raise OutputContractError("reasoning output item is missing id")
@@ -1129,9 +1125,10 @@ def _opaque_history_bundle(
     if has_hidden_previous_response:
         return None
     history = [dict(item) for item in input_items]
-    saw_reasoning = any(item.get("type") == "reasoning" for item in history)
-    if not saw_reasoning and not any(
-        _get(item, "type") == "reasoning" for item in output_items
+    if not any(
+        _get(item, "type") == "reasoning"
+        or (_get(item, "type") == "message" and _get(item, "phase") is not None)
+        for item in [*history, *output_items]
     ):
         return None
     for index, item in enumerate(output_items):
@@ -1145,8 +1142,8 @@ def _opaque_history_bundle(
             if not isinstance(encrypted, str) or not encrypted:
                 return None
         history.append(payload)
-    # Guaranteed by the returns above: the bundle holds a reasoning item with
-    # encrypted_content, which _decode_opaque_continuation requires next hop.
+    # A phased message also needs native replay: the shared text channel omits
+    # commentary, and rebuilding history from it would lose both text and phase.
     return json.dumps(
         {"version": _OPAQUE_CONTINUATION_VERSION, "items": history},
         ensure_ascii=False,
@@ -1368,16 +1365,17 @@ def _web_search_use(raw: object, path: str) -> ServerToolUse:
     )
 
 
-def _reject_unknown_history_fields(
-    payload: Mapping[str, JSONValue],
-    allowed: frozenset[str],
-    path: str,
-) -> None:
-    unknown = set(payload) - allowed
-    if unknown:
-        raise OutputContractError(
-            f"{path} has unsupported field(s): " + ", ".join(sorted(unknown))
-        )
+def _message_phase(raw: object, path: str) -> str | None:
+    phase = _get(raw, "phase", _MISSING)
+    if phase is _MISSING:
+        return None
+    if _get(raw, "role") != "assistant":
+        raise OutputContractError(f"{path}.phase is only valid on assistant messages")
+    if phase is None:
+        return None
+    if not isinstance(phase, str) or phase not in _MESSAGE_PHASES:
+        raise OutputContractError(f"{path}.phase has invalid value {phase!r}")
+    return phase
 
 
 def _validate_history_status(value: object, path: str) -> None:
@@ -1394,11 +1392,9 @@ def _validate_input_content_part(
     payload = cast(Mapping[str, JSONValue], part)
     part_type = payload.get("type")
     if part_type == "input_text":
-        _reject_unknown_history_fields(payload, _INPUT_TEXT_PART_KEYS, path)
         _string(payload.get("text"), f"{path}.text")
         return
     if part_type == "input_image":
-        _reject_unknown_history_fields(payload, _INPUT_IMAGE_PART_KEYS, path)
         _required_string(payload.get("image_url"), f"{path}.image_url")
         detail = payload.get("detail")
         if not isinstance(detail, str) or detail not in _SUPPORTED_IMAGE_DETAILS:
@@ -1418,7 +1414,6 @@ def _validate_output_content_part(
         raise OutputContractError(
             f"{path} has unsupported type {payload.get('type')!r}"
         )
-    _reject_unknown_history_fields(payload, _OUTPUT_TEXT_PART_KEYS, path)
     _string(payload.get("text"), f"{path}.text")
     annotations = payload.get("annotations")
     if annotations is not None:
@@ -1432,7 +1427,7 @@ def _validate_history_message(
     payload: Mapping[str, JSONValue],
     path: str,
 ) -> None:
-    _reject_unknown_history_fields(payload, _MESSAGE_ITEM_KEYS, path)
+    _message_phase(payload, path)
     role = payload.get("role")
     if not isinstance(role, str) or role not in _MESSAGE_ROLES:
         raise OutputContractError(f"{path}.role has invalid value {role!r}")
@@ -1456,7 +1451,6 @@ def _validate_history_function_call(
     payload: Mapping[str, JSONValue],
     path: str,
 ) -> None:
-    _reject_unknown_history_fields(payload, _FUNCTION_CALL_ITEM_KEYS, path)
     _required_string(payload.get("call_id"), f"{path}.call_id")
     _required_string(payload.get("name"), f"{path}.name")
     _string(payload.get("arguments"), f"{path}.arguments")
@@ -1470,7 +1464,6 @@ def _validate_history_function_call_output(
     payload: Mapping[str, JSONValue],
     path: str,
 ) -> None:
-    _reject_unknown_history_fields(payload, _FUNCTION_CALL_OUTPUT_ITEM_KEYS, path)
     _required_string(payload.get("call_id"), f"{path}.call_id")
     _string(payload.get("output"), f"{path}.output")
     if "id" in payload:
@@ -1509,7 +1502,6 @@ def _history_item_payload(
     elif item_type == "function_call_output":
         _validate_history_function_call_output(payload, path)
     else:
-        _reject_unknown_history_fields(payload, _WEB_SEARCH_ITEM_KEYS, path)
         _web_search_use(payload, path)
     return dict(payload)
 
@@ -1943,6 +1935,7 @@ class OpenAIResponsesDialect:
             item_type = _get(item, "type")
             if item_type == "message":
                 _validate_terminal_item_status(item, path)
+                commentary = _message_phase(item, path) == "commentary"
                 content = _sequence(_get(item, "content"), f"{path}.content")
                 for content_index, part in enumerate(content):
                     part_path = f"{path}.content[{content_index}]"
@@ -1956,27 +1949,41 @@ class OpenAIResponsesDialect:
                             f"{part_path} has unsupported type {part_type!r}"
                         )
                     part_text = _string(_get(part, "text"), f"{part_path}.text")
-                    text_parts.append(part_text)
+                    if not commentary:
+                        text_parts.append(part_text)
                     raw_annotations = _get(part, "annotations", [])
-                    citations.extend(
-                        _url_citations(raw_annotations, f"{part_path}.annotations")
+                    part_citations = _url_citations(
+                        raw_annotations, f"{part_path}.annotations"
                     )
+                    if not commentary:
+                        citations.extend(part_citations)
                     raw_logprobs = _get(part, "logprobs")
-                    if requested_logprobs and part_text and raw_logprobs is None:
+                    if (
+                        requested_logprobs
+                        and not commentary
+                        and part_text
+                        and raw_logprobs is None
+                    ):
                         raise OutputContractError(
                             f"{part_path}.logprobs is absent for non-empty text"
                         )
                     if raw_logprobs is not None:
-                        saw_logprobs = True
                         sampled, alternatives = _parse_logprobs(
                             raw_logprobs, f"{part_path}.logprobs"
                         )
-                        if requested_logprobs and part_text and not sampled:
+                        if (
+                            requested_logprobs
+                            and not commentary
+                            and part_text
+                            and not sampled
+                        ):
                             raise OutputContractError(
                                 f"{part_path}.logprobs is empty for non-empty text"
                             )
-                        sampled_logprobs.extend(sampled)
-                        top_logprobs.extend(alternatives)
+                        if not commentary:
+                            saw_logprobs = True
+                            sampled_logprobs.extend(sampled)
+                            top_logprobs.extend(alternatives)
             elif item_type == "function_call":
                 _validate_terminal_item_status(item, path)
                 tool_calls.append(_function_call(item, path))
