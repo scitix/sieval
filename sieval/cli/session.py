@@ -5947,6 +5947,8 @@ async def aplan_session(
         plans = await session.aplan()
     finally:
         if record is not None:
+            if session.runner is not None:
+                record.stage_identities.update(session.runner.planned_identities())
             record.merge(session.record)
     return session.task_models(), plans
 
