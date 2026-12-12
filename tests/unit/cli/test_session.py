@@ -11291,6 +11291,26 @@ class TestAutoConcurrency:
             assert isinstance(shared, anyio.CapacityLimiter)
             assert shared.total_tokens == limit
 
+    def test_capped_auto(self) -> None:
+        from sieval.cli.session import sets_auto_concurrency
+        from sieval.core.models.admission import AdaptiveTokenBudget
+
+        config = {"concurrency_limit": {"auto": 16}}
+        assert sets_auto_concurrency(config)
+        pool = self._pool_for(config, kv_capacity_tokens=500000, context_tokens=32768)
+        assert isinstance(pool.token_budget, AdaptiveTokenBudget)
+        assert pool.token_budget.feedback
+        assert pool.shared_limiter.total_tokens == 16
+
+    @pytest.mark.parametrize(
+        "limit", [{"auto": True}, {"auto": 0}, {"auto": 1, "other": 2}]
+    )
+    def test_bad_auto_cap(self, limit):
+        with pytest.raises(ValueError, match="concurrency_limit"):
+            EvalSession._connection_options(
+                {"concurrency_limit": limit}, nested_args=False
+            )
+
     def test_auto_builds_the_kv_budget(self) -> None:
         from sieval.core.models.admission import AdaptiveTokenBudget
 
