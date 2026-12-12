@@ -83,6 +83,7 @@ from ._google_json import (
     strict_json_loads,
 )
 from ._http_status import raise_for_provider_status
+from ._streaming import StreamSlice
 
 _THINKING_LEVELS = frozenset({"minimal", "low", "medium", "high"})
 _OPAQUE_VERSION = 1
@@ -2424,7 +2425,9 @@ async def _read_stream(response: httpx.Response) -> list[dict[str, object]]:
             raise OutputContractError("stream event has no event_type")
         events.append(event)
 
+    slice_budget = StreamSlice()
     async for line in response.aiter_lines():
+        await slice_budget.check()
         if not line:
             flush()
             continue

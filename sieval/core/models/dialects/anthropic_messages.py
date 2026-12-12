@@ -68,6 +68,7 @@ from sieval.core.models.ir import (
 from sieval.core.types import JSONValue
 
 from ._http_status import raise_for_provider_status
+from ._streaming import StreamSlice
 
 _ANTHROPIC_VERSION = "2023-06-01"
 _MESSAGES_PATH = "messages"
@@ -1625,7 +1626,9 @@ async def _sse_events(response: httpx.Response) -> AsyncIterator[dict[str, JSONV
         event_name = None
         return event
 
+    slice_budget = StreamSlice()
     async for line in response.aiter_lines():
+        await slice_budget.check()
         if line == "":
             event = finish_event()
             if event is not None:

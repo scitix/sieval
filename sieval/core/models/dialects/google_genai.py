@@ -98,6 +98,7 @@ from ._google_json import (
     strict_json_loads,
 )
 from ._http_status import raise_for_provider_status
+from ._streaming import StreamSlice
 
 _THINKING_LEVELS = frozenset({"minimal", "low", "medium", "high"})
 _HOSTED_TOOL_KINDS = frozenset({"google_search", "url_context"})
@@ -3028,7 +3029,9 @@ class GoogleGenAIDialect:
                 )
             chunks.append(event)
 
+        slice_budget = StreamSlice()
         async for line in response.aiter_lines():
+            await slice_budget.check()
             if not line:
                 flush_event()
                 continue

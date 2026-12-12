@@ -865,6 +865,11 @@ class _PR1CompatibilityServingReconciler:
                 )
                 continue
             verifier = _PR1_REQUEST_VERIFIERS.get(requirement.capability)
+            if (
+                requirement.capability == "reasoning"
+                and requirement.verifier == "verify_responses_reasoning"
+            ):
+                verifier = requirement.verifier
             if verifier is None or requirement.verifier not in (None, verifier):
                 continue
             outcomes[requirement.capability] = CannotVerify(
@@ -1265,11 +1270,21 @@ def _default_client_timeout(deployment: Deployment | None) -> httpx.Timeout:
 AUTO_CONCURRENCY = "auto"
 
 
+def _auto_cap(limit: object) -> int | None:
+    if not isinstance(limit, Mapping):
+        return None
+    cap = cast(Mapping[str, object], limit).get("auto")
+    if set(limit) != {"auto"} or type(cap) is not int or cap < 1:
+        raise ValueError("concurrency_limit mapping must be {auto: positive integer}")
+    return cap
+
+
 def _configured_concurrency_limit(
     config: Mapping[str, object], nested: Mapping[str, object]
 ) -> object:
     """``concurrency_limit``: the top level wins over ``args``."""
-    return config.get("concurrency_limit", nested.get("concurrency_limit"))
+    limit = config.get("concurrency_limit", nested.get("concurrency_limit"))
+    return AUTO_CONCURRENCY if _auto_cap(limit) is not None else limit
 
 
 def sets_auto_concurrency(model_config: Mapping[str, object]) -> bool:
@@ -1278,20 +1293,22 @@ def sets_auto_concurrency(model_config: Mapping[str, object]) -> bool:
     return limit == AUTO_CONCURRENCY
 
 
-def _kv_token_budget(deployment: Deployment) -> TokenBudget | None:
+def _kv_token_budget(
+    deployment: Deployment, *, feedback: bool = False
+) -> TokenBudget | None:
     """KV admission from the pool a launched SGLang engine reported, else ``None``."""
-    return _budget_from_facts(deployment, deployment.facts)
+    return _budget_from_facts(deployment, deployment.facts, feedback=feedback)
 
 
 def _pending_kv_token_budget(
-    deployment: Deployment, *, root: str
+    deployment: Deployment, *, root: str, feedback: bool = False
 ) -> PendingTokenBudget:
     """KV admission for an SGLang engine not up yet, read at its first request;
     fails naming *root* if the engine reports no pool."""
 
     async def resolve() -> TokenBudget | None:
         facts = await kv_facts(deployment.engine.engine_id, deployment.api_base)
-        budget = _budget_from_facts(deployment, facts)
+        budget = _budget_from_facts(deployment, facts, feedback=feedback)
         if budget is None:
             raise RuntimeError(
                 f"Model root '{root}': concurrency_limit '{AUTO_CONCURRENCY}' "
@@ -1305,7 +1322,7 @@ def _pending_kv_token_budget(
 
 
 def _budget_from_facts(
-    deployment: Deployment, facts: ServingFacts
+    deployment: Deployment, facts: ServingFacts, *, feedback: bool = False
 ) -> TokenBudget | None:
     if (
         deployment.plan is None
@@ -1319,6 +1336,7 @@ def _budget_from_facts(
         context=facts.context_tokens,
         headroom=PROMPT_HEADROOM,
         probe=SglangLoadProbe(deployment.api_base),
+        feedback=feedback,
     )
 
 
@@ -2940,6 +2958,13 @@ class EvalSession:
             )
             for capability, verifier in _PR1_REQUEST_VERIFIERS.items()
         }
+        if binding.dialect_id == "openai_responses":
+            entries["reasoning"] = ModelCapabilityEntry(
+                ModelCapabilityStatus.UNKNOWN,
+                source="responses-terminal-echo",
+                reason="Check effort and summary on the terminal response",
+                verifier="verify_responses_reasoning",
+            )
         return ModelCapabilityProfile(entries, authoritative=False)
 
     def _declarations_for_binding(
@@ -4306,10 +4331,15 @@ class EvalSession:
         if root_limiters is None:
             root_limiters = {}
             self._root_shared_limiters = root_limiters
+        nested = _nested_args(config) if nested_args else {}
+        cap = _auto_cap(
+            config.get("concurrency_limit", nested.get("concurrency_limit"))
+        )
+        hard_limit = cap if cap is not None else concurrency_limit
         if root_key not in root_limiters:
             root_limiters[root_key] = (
-                anyio.CapacityLimiter(concurrency_limit)
-                if isinstance(concurrency_limit, int)
+                anyio.CapacityLimiter(hard_limit)
+                if isinstance(hard_limit, int)
                 else None
             )
         token_budgets = getattr(self, "_root_token_budgets", None)
@@ -4319,7 +4349,7 @@ class EvalSession:
         if root_key not in token_budgets:
             budget: TokenBudget | PendingTokenBudget | None = None
             if concurrency_limit == AUTO_CONCURRENCY:
-                budget = _kv_token_budget(deployment)
+                budget = _kv_token_budget(deployment, feedback=cap is not None)
                 if budget is None and not _launches_sglang(deployment):
                     # Prelaunch refuses this first; kept as the backstop.
                     raise ValueError(
@@ -4328,7 +4358,9 @@ class EvalSession:
                         "launched; set a number here"
                     )
                 if budget is None and self._not_up_yet(root_key):
-                    budget = _pending_kv_token_budget(deployment, root=root_key)
+                    budget = _pending_kv_token_budget(
+                        deployment, root=root_key, feedback=cap is not None
+                    )
                 if budget is None:
                     raise ValueError(
                         f"Model root '{root_key}': concurrency_limit "
@@ -4472,7 +4504,10 @@ class EvalSession:
                     raw_args = cfg.get("args", {})
                     assert isinstance(raw_args, Mapping)
                     concurrency_limit = raw_args.get("concurrency_limit")
-                    if concurrency_limit == AUTO_CONCURRENCY:
+                    if (
+                        concurrency_limit == AUTO_CONCURRENCY
+                        or _auto_cap(concurrency_limit) is not None
+                    ):
                         raise ValueError(
                             f"Model '{name}': concurrency_limit "
                             f"'{AUTO_CONCURRENCY}' is for a root model; a "

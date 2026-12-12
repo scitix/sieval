@@ -65,6 +65,7 @@ from sieval.core.models.ir import (
 )
 from sieval.core.types import JSONValue
 
+from ._streaming import StreamSlice, closing_stream
 from ._usage import usage_stats
 
 _OPENAI_REASONING_EFFORTS = frozenset(
@@ -1096,7 +1097,9 @@ class OpenAIChatDialect:
         system_fingerprint: str | None = None
         seen: set[int] = set()
 
+        slice_budget = StreamSlice()
         async for chunk in stream:
+            await slice_budget.check()
             chunk_model = _optional_response_string(
                 getattr(chunk, "model", None), "model"
             )
@@ -1207,7 +1210,8 @@ class OpenAIChatDialect:
         )
         raw = await self._client.chat.completions.create(**body)
         if stream:
-            return await self._lift_stream(raw, context.request, params)
+            async with closing_stream(raw):
+                return await self._lift_stream(raw, context.request, params)
         return self._lift(raw, context.request, params)
 
     async def arun(self, req: Request) -> Response:

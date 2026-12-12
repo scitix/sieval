@@ -4229,6 +4229,76 @@ tasks:
         ):
             session.prepare_prelaunch()
 
+    @pytest.mark.parametrize(
+        "declaration",
+        ["capabilities: {reasoning: {effort: low}}", "args: {reasoning_effort: low}"],
+    )
+    @pytest.mark.anyio
+    async def test_responses_effort_has_a_runtime_guard(
+        self, tmp_path: Path, declaration: str, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        path = self._config(
+            tmp_path,
+            f"""
+models:
+  m:
+    name: org/model
+    dialect: openai_responses
+    api_key: mock
+    api_base: https://mock.invalid/v1
+    {declaration}
+tasks:
+  chat:
+    class: fake.ChatTask
+    dataset:
+      class: fake.Dataset
+    model: m
+""",
+        )
+        with patch("sieval.cli.session.resolve_task_class", return_value=self.ChatTask):
+            session = EvalSession(path)
+            result = session.prepare_prelaunch()
+            session._setup_postlaunch_reconciliation()
+            session._setup_models()
+        assert [
+            (c.capability, c.verifier)
+            for c in result.deployment_plans["model:m"].request_checks
+        ] == [("reasoning", "verify_responses_reasoning")]
+
+        async def send(
+            _client: httpx.AsyncClient, request: httpx.Request, **_kwargs: Any
+        ) -> httpx.Response:
+            assert json.loads(request.content)["reasoning"]["effort"] == "low"
+            return httpx.Response(
+                200,
+                request=request,
+                json={
+                    "id": "resp",
+                    "object": "response",
+                    "status": "completed",
+                    "model": "org/model",
+                    "reasoning": {"effort": "low"},
+                    "output": [
+                        {
+                            "type": "message",
+                            "id": "msg",
+                            "role": "assistant",
+                            "status": "completed",
+                            "content": [
+                                {"type": "output_text", "text": "ok", "annotations": []}
+                            ],
+                        }
+                    ],
+                },
+            )
+
+        monkeypatch.setattr(httpx.AsyncClient, "send", send)
+        async with session.models["m"].pool:
+            answer = await session.models["m"].agenerate(
+                [{"role": "user", "content": "test"}], stream=False
+            )
+            assert answer.texts == ["ok"]
+
     def test_active_model_args_enter_reconcile_before_runtime(
         self, tmp_path: Path
     ) -> None:
@@ -11220,6 +11290,26 @@ class TestAutoConcurrency:
         else:
             assert isinstance(shared, anyio.CapacityLimiter)
             assert shared.total_tokens == limit
+
+    def test_capped_auto(self) -> None:
+        from sieval.cli.session import sets_auto_concurrency
+        from sieval.core.models.admission import AdaptiveTokenBudget
+
+        config = {"concurrency_limit": {"auto": 16}}
+        assert sets_auto_concurrency(config)
+        pool = self._pool_for(config, kv_capacity_tokens=500000, context_tokens=32768)
+        assert isinstance(pool.token_budget, AdaptiveTokenBudget)
+        assert pool.token_budget.feedback
+        assert pool.shared_limiter.total_tokens == 16
+
+    @pytest.mark.parametrize(
+        "limit", [{"auto": True}, {"auto": 0}, {"auto": 1, "other": 2}]
+    )
+    def test_bad_auto_cap(self, limit):
+        with pytest.raises(ValueError, match="concurrency_limit"):
+            EvalSession._connection_options(
+                {"concurrency_limit": limit}, nested_args=False
+            )
 
     def test_auto_builds_the_kv_budget(self) -> None:
         from sieval.core.models.admission import AdaptiveTokenBudget

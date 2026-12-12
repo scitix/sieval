@@ -461,3 +461,43 @@ class _Raising(_Probe):
 
     async def __call__(self) -> EngineLoad | None:
         raise self.exc
+
+
+@pytest.mark.anyio
+async def test_feedback_has_hysteresis_and_falls_back_to_static():
+    budget = AdaptiveTokenBudget(100, context=100, probe=_Probe(_FREE), feedback=True)
+    budget._update(_BUSY)
+    assert budget.total_tokens == 100
+    budget._update(_BUSY)
+    assert budget.total_tokens == 50
+    budget._update(_FREE)
+    budget._update(_FREE)
+    assert budget.total_tokens == 50
+    budget._update(_FREE)
+    assert budget.total_tokens == 60
+    budget._update(EngineLoad(0, 0.97))
+    assert budget.total_tokens == 30
+    budget._update(None)
+    budget._update(None)
+    assert budget.total_tokens == 30
+    budget._update(None)
+    assert budget.total_tokens == 100
+    await budget.aclose()
+
+
+@pytest.mark.anyio
+async def test_feedback_observes_without_waiters_and_does_not_cancel_work():
+    probe = _Probe(EngineLoad(0, 0.99))
+    budget = AdaptiveTokenBudget(
+        100, context=100, probe=probe, interval=0.005, feedback=True
+    )
+    async with budget.reserve(90):
+        with anyio.fail_after(2):
+            while not probe.calls:
+                await anyio.sleep(0.001)
+        assert budget.borrowed_tokens == 90
+        assert budget.total_tokens <= 50
+        assert not budget._fits(1)
+    await budget.aclose()
+    assert probe.closed
+    assert budget._sampler is None

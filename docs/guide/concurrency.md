@@ -72,3 +72,14 @@ reads its pool at its first request. If the engine reports no KV pool, its
 requests fail naming the root. Anywhere else (external API, vLLM, a derived
 model, the run's top level) `auto` is refused before launch. Per-task
 `concurrency_limits` still apply.
+
+### Experimental capped auto
+
+On a launched SGLang root, `concurrency_limit: {auto: 16}` adds a shared
+ceiling of 16 calls within that root and enables load feedback on asyncio.
+An active root samples even without waiters. Two queued readings or one
+reading at 95% KV usage halve the admission budget. Existing work drains.
+Three healthy readings restore 10% of the original pool at a time.
+Three missing readings restore static admission. The request ceiling and
+static KV reservation rules always apply. Plain `auto` keeps its original
+behavior. No capacity is coordinated across separate processes.

@@ -70,7 +70,10 @@ from sieval.core.models.ir import (
     TopKEntry,
     UsageStats,
 )
+from sieval.core.models.request_log import record_reasoning_effort
 from sieval.core.types import JSONValue
+
+from ._streaming import StreamSlice, closing_stream
 
 _OPENAI_REASONING_EFFORTS = frozenset(
     {"none", "minimal", "low", "medium", "high", "xhigh", "max"}
@@ -1897,6 +1900,19 @@ class OpenAIResponsesDialect:
                 )
             response_is_stored = reported_store
         usage = _usage_stats(_get(raw, "usage"))
+        # A reasoning item can be absent even for a successfully applied
+        # effort. Only the terminal response echoes the actual setting.
+        requested = context.request.reasoning.effort
+        reported = _get(_get(raw, "reasoning"), "effort")
+        if requested is not None or isinstance(reported, str):
+            record_reasoning_effort(
+                requested, reported if isinstance(reported, str) else None
+            )
+        if requested is not None and reported != requested:
+            raise OutputContractError(
+                f"response.reasoning.effort requested {requested!r}, "
+                f"reported {reported!r}"
+            )
         text_parts: list[str] = []
         reasoning_payloads: list[dict[str, JSONValue]] = []
         reasoning_texts: list[str] = []
@@ -2054,7 +2070,9 @@ class OpenAIResponsesDialect:
             "response.incomplete": "incomplete",
             "response.failed": "failed",
         }
+        slice_budget = StreamSlice()
         async for event in stream:
+            await slice_budget.check()
             event_type = _get(event, "type")
             if event_type == "error":
                 message = _get(event, "message")
@@ -2095,7 +2113,8 @@ class OpenAIResponsesDialect:
         body, stream, execution_context = _execution_context(prepared, context)
         raw = await self._client.responses.create(**body)
         if stream:
-            return await self._lift_stream(raw, execution_context)
+            async with closing_stream(raw):
+                return await self._lift_stream(raw, execution_context)
         return self._lift(raw, execution_context)
 
     async def arun(self, req: Request) -> Response:
