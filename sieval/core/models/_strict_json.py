@@ -1,4 +1,4 @@
-"""Strict JSON decoding shared by the Google dialects.
+"""Strict JSON decoding for response checks and provider adapters.
 
 Rejects duplicate object keys and the non-finite constants ``NaN`` and
 ``Infinity`` that :func:`json.loads` accepts by default.
@@ -9,8 +9,9 @@ AI-Generated Code - Claude Opus 5.5 (Anthropic)
 import json
 from typing import cast
 
-from sieval.core.models.dialect import OutputContractError
 from sieval.core.types import JSONValue
+
+from .dialect import OutputContractError
 
 
 def reject_json_constant(value: str) -> None:

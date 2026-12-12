@@ -22,6 +22,11 @@ from typing import cast
 import httpx
 
 from sieval.core.models._shared import copy_json_value
+from sieval.core.models._strict_json import (
+    reject_duplicate_keys,
+    reject_json_constant,
+    strict_json_loads,
+)
 from sieval.core.models.capabilities import (
     CAPABILITY_KEYS,
     Capability,
@@ -77,11 +82,6 @@ from sieval.core.types import JSONValue
 
 from ._google_genai_wire import validate_function_parameters
 from ._google_interactions_wire import resolve_interactions_endpoint
-from ._google_json import (
-    reject_duplicate_keys,
-    reject_json_constant,
-    strict_json_loads,
-)
 from ._http_status import raise_for_provider_status
 from ._streaming import StreamSlice
 

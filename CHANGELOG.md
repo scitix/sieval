@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- Explicit `json_object` requests on endpoints without a model profile now
+  validate every returned choice as a strict JSON object. Unverified
+  `json_schema` requests are refused before sending. This does not enable
+  JSON mode by default.
 - **Provider responses accept additive metadata (#319).** OpenAI Responses, Anthropic Messages, Google GenAI and Google Interactions validate the fields they consume without rejecting unrelated response fields. Native continuation payloads retain provider metadata. Anthropic and Interactions streams ignore unknown event types while still requiring valid terminal events and rejecting malformed known events. Unknown content types and invalid known field values remain errors.
 - **Responses assistant phases select the final answer (#319).** `commentary` stays in native conversation history but is excluded from answer text, citations and logprobs; `final_answer`, an absent phase and `null` retain ordinary answer semantics. Both phases are replayed on continuation, including responses without reasoning. Invalid phases and phases on non-assistant history are rejected.
 
