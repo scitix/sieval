@@ -494,6 +494,26 @@ class TestStreamedAttempts:
         ]
 
 
+@pytest.mark.anyio
+async def test_effort_echo_only_on_the_attempt_that_produced_it():
+    sink = _Sink()
+    with (
+        stage_scope(_scope(sink)),
+        observe_call(
+            model_meta=lambda: {"model": "m"}, model={}, n=1, limiters={}
+        ) as call,
+    ):
+        assert call is not None
+        call.begin_attempt(1).end()
+        call.begin_attempt(1).end()
+        rl.record_reasoning_effort(None, "medium")
+    assert "reasoning_effort" not in sink.lines[0]
+    assert sink.lines[1]["reasoning_effort"] == {
+        "requested": None,
+        "reported": "medium",
+    }
+
+
 class TestConnectionWait:
     @pytest.mark.anyio
     async def test_a_full_pool_is_billed_as_connect_not_hidden(
@@ -1608,23 +1628,3 @@ class TestOutcomesPartitionAttempts:
         [summary] = counts["infer"].values()
         assert sum(summary["outcomes"].values()) == summary["attempts"] == len(script)
         assert all(n == 1 for n in summary["outcomes"].values())
-
-
-@pytest.mark.anyio
-async def test_effort_echo_only_on_the_attempt_that_produced_it():
-    sink = _Sink()
-    with (
-        stage_scope(_scope(sink)),
-        observe_call(
-            model_meta=lambda: {"model": "m"}, model={}, n=1, limiters={}
-        ) as call,
-    ):
-        assert call is not None
-        call.begin_attempt(1).end()
-        call.begin_attempt(1).end()
-        rl.record_reasoning_effort(None, "medium")
-    assert "reasoning_effort" not in sink.lines[0]
-    assert sink.lines[1]["reasoning_effort"] == {
-        "requested": None,
-        "reported": "medium",
-    }
