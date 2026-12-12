@@ -115,12 +115,58 @@ class OutputBudget:
 
 
 @dataclass(frozen=True)
+class TokenBudgetPolicy:
+    """Per candidate bounds. The total includes the engine-rendered input."""
+
+    max_new_tokens: int | None = None
+    max_total_tokens: int | None = None
+    reserve: int = 0
+    window: int | None = None
+
+    def __post_init__(self) -> None:
+        if self.max_new_tokens is None and self.max_total_tokens is None:
+            raise ValueError("token_budget requires max_new_tokens or max_total_tokens")
+        for key in ("max_new_tokens", "max_total_tokens", "window"):
+            value = getattr(self, key)
+            if value is not None:
+                _check_int(value, "token_budget." + key, minimum=1)
+        _check_int(self.reserve, "token_budget.reserve", minimum=0)
+
+    @property
+    def max_tokens(self) -> int:
+        """Finite ceiling for planning, before the request is rendered."""
+        if self.max_new_tokens is not None:
+            return self.max_new_tokens
+        assert self.max_total_tokens is not None
+        return self.max_total_tokens
+
+    def to_json(self) -> dict[str, JSONValue]:
+        # Preserve the old digest for equivalent plugin declarations.
+        record = OutputBudget(self.max_tokens, self.reserve, self.window).to_json()
+        if self.max_total_tokens is not None:
+            record["max_total_tokens"] = self.max_total_tokens
+            if self.max_new_tokens is None:
+                del record["max_tokens"]
+        return record
+
+    def sizing(self, window: int) -> "WindowSizing":
+        return WindowSizing(
+            window, self.reserve, self.max_total_tokens, self.max_tokens
+        )
+
+    def largest(self, window: int) -> int:
+        return max(0, size_budget(self.max_tokens, 1, self.sizing(window)))
+
+
+@dataclass(frozen=True)
 class WindowSizing:
     """How the runner sizes the model under test's requests: its served window
     and the task's reserve."""
 
     window: int
     reserve: int = 0
+    max_total_tokens: int | None = None
+    ceiling: int | None = None
 
     def __post_init__(self) -> None:
         _check_int(self.window, "WindowSizing.window", minimum=1)
@@ -132,10 +178,23 @@ def _check_int(value: object, where: str, *, minimum: int) -> None:
         raise ValueError(f"{where} must be an integer >= {minimum}, got {value!r}")
 
 
-def size_budget(ceiling: int, prompt_tokens: int, sizing: WindowSizing) -> int:
-    """``min(ceiling, window - prompt_tokens - reserve)``; under 1 means the
-    prompt leaves no room."""
-    return min(ceiling, sizing.window - prompt_tokens - sizing.reserve)
+def size_budget(
+    ceiling: int,
+    prompt_tokens: int,
+    sizing: WindowSizing,
+    *,
+    reasoning_budget: int | None = None,
+) -> int:
+    """Intersect the generated, total and served limits once per candidate."""
+    sent = min(ceiling, sizing.window - prompt_tokens - sizing.reserve)
+    if sizing.max_total_tokens is not None:
+        sent = min(sent, sizing.max_total_tokens - prompt_tokens)
+    if reasoning_budget is not None and sent <= reasoning_budget:
+        raise ValueError(
+            f"reasoning.budget_tokens {reasoning_budget} "
+            f"requires more than {sent} available generation tokens"
+        )
+    return sent
 
 
 def budget_record(
@@ -144,6 +203,11 @@ def budget_record(
     """What a sized output records as ``ModelOutput.budget``."""
     return {
         "max_tokens": ceiling,
+        **(
+            {"max_total_tokens": sizing.max_total_tokens}
+            if sizing.max_total_tokens is not None
+            else {}
+        ),
         "sent": sent,
         "prompt_tokens": prompt_tokens,
         "window": sizing.window,

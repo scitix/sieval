@@ -46,6 +46,7 @@ from sieval.cli.resolution import (
     ENV_VAR_NAME,
     TASK_MODEL_ROLES,
     binding_resource_argument_paths,
+    candidate_arguments,
     configured_api_base_env,
     declared_output_budget,
     default_dialect,
@@ -82,9 +83,9 @@ from sieval.core.datasets import Dataset, TFilterKey
 from sieval.core.datasets.meta import get_dataset_meta
 from sieval.core.models import ChatModel, GenModel, Model
 from sieval.core.models.admission import (
-    AdaptiveTokenBudget,
-    PendingTokenBudget,
-    TokenBudget,
+    AdaptiveKVAdmissionBudget,
+    KVAdmissionBudget,
+    PendingKVAdmissionBudget,
 )
 from sieval.core.models.capabilities import (
     CAPABILITY_KEYS,
@@ -1067,6 +1068,8 @@ TaskConfigDict = TypedDict(
         "dataset": str | DatasetConfigDict,
         "model": str,
         "args": dict[str, Any],
+        "token_budget": dict[str, int],
+        "reasoning": dict[str, JSONValue],
         "infer_args": dict[str, JSONValue],  # per-task overrides (scalar + structured)
         "runner_config": dict[str, Any],
         "min_context": int,  # overrides the derived context need
@@ -1269,7 +1272,7 @@ def _default_client_timeout(deployment: Deployment | None) -> httpx.Timeout:
 
 
 #: The root ``concurrency_limit`` that turns on KV admission
-#: (:class:`AdaptiveTokenBudget`); no other value does.
+#: (:class:`AdaptiveKVAdmissionBudget`); no other value does.
 AUTO_CONCURRENCY = "auto"
 
 
@@ -1298,18 +1301,18 @@ def sets_auto_concurrency(model_config: Mapping[str, object]) -> bool:
 
 def _kv_token_budget(
     deployment: Deployment, *, feedback: bool = False
-) -> TokenBudget | None:
+) -> KVAdmissionBudget | None:
     """KV admission from the pool a launched SGLang engine reported, else ``None``."""
     return _budget_from_facts(deployment, deployment.facts, feedback=feedback)
 
 
 def _pending_kv_token_budget(
     deployment: Deployment, *, root: str, feedback: bool = False
-) -> PendingTokenBudget:
+) -> PendingKVAdmissionBudget:
     """KV admission for an SGLang engine not up yet, read at its first request;
     fails naming *root* if the engine reports no pool."""
 
-    async def resolve() -> TokenBudget | None:
+    async def resolve() -> KVAdmissionBudget | None:
         facts = await kv_facts(deployment.engine.engine_id, deployment.api_base)
         budget = _budget_from_facts(deployment, facts, feedback=feedback)
         if budget is None:
@@ -1321,12 +1324,12 @@ def _pending_kv_token_budget(
             )
         return budget
 
-    return PendingTokenBudget(resolve)
+    return PendingKVAdmissionBudget(resolve)
 
 
 def _budget_from_facts(
     deployment: Deployment, facts: ServingFacts, *, feedback: bool = False
-) -> TokenBudget | None:
+) -> KVAdmissionBudget | None:
     if (
         deployment.plan is None
         or deployment.engine.engine_id != "sglang"
@@ -1334,7 +1337,7 @@ def _budget_from_facts(
         or facts.context_tokens is None
     ):
         return None
-    return AdaptiveTokenBudget(
+    return AdaptiveKVAdmissionBudget(
         facts.kv_capacity_tokens * facts.replicas,
         context=facts.context_tokens,
         headroom=PROMPT_HEADROOM,
@@ -1479,7 +1482,10 @@ def _stage_config(cfg: Mapping[str, Any], task_name: str, stage: str) -> object:
     task_args = task.get("args") or {}
     return {
         "models": chain,
-        "infer_args": task.get("infer_args"),
+        "infer_args": candidate_arguments(task, task.get("infer_args") or {})
+        if "reasoning" in task
+        else task.get("infer_args"),
+        **({"token_budget": task["token_budget"]} if "token_budget" in task else {}),
         "args": {k: task_args.get(k) for k in _INFERENCE_TASK_ARGS},
         "runner": {k: runner.get(k) for k in _INFERENCE_RUNNER_CONFIG_KEYS},
         "deterministic": bool(cfg.get("deterministic", False)),
@@ -2464,6 +2470,7 @@ class EvalSession:
         infer_args = self._normalize_dict(
             task_cfg.get("infer_args"), f"Task '{task_name}' infer_args"
         )
+        infer_args = candidate_arguments(task_cfg, infer_args)
         misplaced_resources = binding_resource_argument_paths(infer_args)
         if misplaced_resources:
             raise ValueError(
@@ -4350,7 +4357,7 @@ class EvalSession:
             token_budgets = {}
             self._root_token_budgets = token_budgets
         if root_key not in token_budgets:
-            budget: TokenBudget | PendingTokenBudget | None = None
+            budget: KVAdmissionBudget | PendingKVAdmissionBudget | None = None
             if concurrency_limit == AUTO_CONCURRENCY:
                 budget = _kv_token_budget(deployment, feedback=cap is not None)
                 if budget is None and not _launches_sglang(deployment):
@@ -4390,7 +4397,7 @@ class EvalSession:
             connection,
             identity,
             root_limiters[root_key],
-            token_budget=token_budgets[root_key],
+            kv_admission_budget=token_budgets[root_key],
         )
         identity_payload = {
             "endpoint": identity.endpoint,
@@ -5182,7 +5189,13 @@ class EvalSession:
                     if task_name in self._serving.windows
                     else None
                 ),
-                output_budget=declared_output_budget(task_name, task_class, context),
+                output_budget=declared_output_budget(
+                    task_name,
+                    task_class,
+                    context,
+                    task_cfg,
+                    self._get_named_config_map("models"),
+                ),
             )
             logger.info("Added task '{}' with class '{}'", task_name, task_spec)
 
@@ -5786,7 +5799,7 @@ class EvalSession:
         adaptive = [
             b
             for b in token_budgets.values()
-            if isinstance(b, AdaptiveTokenBudget | PendingTokenBudget)
+            if isinstance(b, AdaptiveKVAdmissionBudget | PendingKVAdmissionBudget)
         ]
         owned_pools.clear()
         root_shared_limiters.clear()

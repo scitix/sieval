@@ -16,7 +16,7 @@ from sieval.cli.resolution import (
     config_task_candidates,
     validate_named_config_map,
 )
-from sieval.core.models.budget import COUNTING_ENGINES, OutputBudget
+from sieval.core.models.budget import COUNTING_ENGINES, OutputBudget, TokenBudgetPolicy
 from sieval.core.runners.barriers import BarrierHook
 from sieval.core.tasks.run_meta import NUMERICS_PARAMS
 from sieval.core.types import JSONValue
@@ -97,7 +97,7 @@ class ContextNeed:
     source: str  # "min_context", "requires" or "max_tokens"
     #: The task's declared output budget, when its ``max_tokens`` is one:
     #: *tokens* is then its ceiling plus reserve.
-    budget: OutputBudget | None = None
+    budget: OutputBudget | TokenBudgetPolicy | None = None
     #: The window the task needs whatever its budget says: its ``min_context``.
     #: A budget sizes each request, so it never lowers this floor; :func:`fits`
     #: checks both.
@@ -456,9 +456,26 @@ def _context_fits(
                 root_config.get("context_limit"), f"Model '{need.root}' context_limit"
             )
             what = "declares context_limit"
-        if window is None:
-            continue
         budget = need.budget
+        if window is None:
+            if "token_budget" in config["tasks"][task_name]:
+                shortfalls.append(
+                    f"- task '{task_name}' token_budget needs a known served window"
+                )
+            continue
+        if (
+            isinstance(budget, TokenBudgetPolicy)
+            and budget.max_total_tokens is not None
+            and (
+                budget.max_total_tokens < 2
+                or (plan is None and root_config.get("engine") not in COUNTING_ENGINES)
+            )
+        ):
+            shortfalls.append(
+                f"- task '{task_name}' max_total_tokens needs room for a prompt "
+                "and generation and an engine that counts prompts"
+            )
+            continue
         if budget is not None and budget.window is not None and budget.window > window:
             shortfalls.append(
                 f"- task '{task_name}' sizes its output budget against a window of "
@@ -492,8 +509,7 @@ def task_budgets(
         if budget is None:
             continue
         out[task] = {
-            "max_tokens": budget.max_tokens,
-            "reserve": budget.reserve,
+            **budget.to_json(),
             "window": window,
             "largest": budget.largest(window) if window is not None else None,
         }

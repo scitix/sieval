@@ -754,6 +754,14 @@ class Model:
     async def arun(self, req: Request) -> Response:
         """Execute the fixed pre-I/O audit, dialect call, and provenance flow."""
 
+        scope = current_overflow_scope()
+        if (
+            scope is not None
+            and scope.model is self
+            and scope.sizing is not None
+            and scope.sizing.ceiling is not None
+        ):
+            raise ValueError("token_budget requires agenerate for sized requests")
         return await self._send(*self._prepare(req))
 
     def _prepare(self, req: Request) -> tuple[Request, PreparedRequest, frozenset[str]]:
@@ -849,8 +857,8 @@ class Model:
             limiters["model_shared"] = shared
         if self._limiter is not None and self._limiter is not shared:
             limiters["model_local"] = self._limiter
-        if self._pool.token_budget is not None:
-            limiters["kv_tokens"] = self._pool.token_budget
+        if self._pool.kv_admission_budget is not None:
+            limiters["kv_tokens"] = self._pool.kv_admission_budget
         return limiters
 
     def _run_request_checks(
@@ -949,14 +957,38 @@ class Model:
         if recorded is not None:
             return self._answer(scope, slot, req, recorded)
         sizing = scope.sizing if scope.model is self else None
+        if sizing is not None and sizing.ceiling is not None:
+            if req.sampling.max_tokens not in (None, sizing.ceiling):
+                raise ValueError("token_budget conflicts with a request max_tokens")
+            req = replace(
+                req, sampling=replace(req.sampling, max_tokens=sizing.ceiling)
+            )
         prepared = self._prepare(req)
         prompt_tokens: int | None = None
         budget: dict[str, JSONValue] | None = None
         ceiling = req.sampling.max_tokens
         if sizing is not None and ceiling is not None:
             prompt_tokens = await self._count_prompt_tokens(prepared[1])
+            if prompt_tokens is None and sizing.max_total_tokens is not None:
+                raise BudgetOverflowError(
+                    "max_total_tokens requires a reliable rendered prompt count"
+                )
         if prompt_tokens is not None and ceiling is not None and sizing is not None:
-            sent = size_budget(ceiling, prompt_tokens, sizing)
+            sent = size_budget(
+                ceiling,
+                prompt_tokens,
+                sizing,
+                reasoning_budget=prepared[0].reasoning.budget_tokens,
+            )
+            if (
+                sent < 1
+                and sizing.max_total_tokens is not None
+                and prompt_tokens >= sizing.max_total_tokens
+            ):
+                raise BudgetOverflowError(
+                    f"prompt ({prompt_tokens}) leaves no generation room "
+                    f"under max_total_tokens {sizing.max_total_tokens}"
+                )
             if sent < 1:
                 # The prompt alone, with the task's reserve, fills the window:
                 # the model's limit, decided by arithmetic and never sent.

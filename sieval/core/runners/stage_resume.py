@@ -42,7 +42,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, TypedDict, cast
 
 from sieval.core.models import EvalSubject, Model
-from sieval.core.models.budget import OutputBudget
+from sieval.core.models.budget import OutputBudget, TokenBudgetPolicy
 from sieval.core.tasks.consts import TaskStage
 from sieval.core.tasks.context import TaskContext
 from sieval.core.tasks.run_meta import (
@@ -352,7 +352,7 @@ def task_resume_plan(
     stated_serving: Mapping[str, JSONValue] | None = None,
     checkpoint_numerics: Mapping[str, JSONValue] | None = None,
     weights: str | None = None,
-    output_budget: OutputBudget | None = None,
+    output_budget: OutputBudget | TokenBudgetPolicy | None = None,
 ) -> ResumePlan:
     """:func:`plan_resume` for *task* against a recorded ``meta.json``.
 

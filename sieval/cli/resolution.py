@@ -30,7 +30,7 @@ from typing import Any, Literal, cast
 
 from loguru import logger
 
-from sieval.core.models.budget import OutputBudget
+from sieval.core.models.budget import OutputBudget, TokenBudgetPolicy
 from sieval.core.models.deployment import BINDING_RESOURCE_KEYS
 from sieval.core.models.dialect_registry import get_dialect_spec
 from sieval.core.models.requirements import (
@@ -980,9 +980,38 @@ def config_task_candidates(
     return out
 
 
+def candidate_arguments(
+    task: Mapping[str, Any], args: Mapping[str, Any]
+) -> dict[str, Any]:
+    """Lower the policy shorthand into the existing reasoning contract."""
+    result = dict(args)
+    if "reasoning" in task:
+        if {"reasoning", "reasoning_effort"} & args.keys():
+            raise ValueError("state reasoning only once")
+        reasoning = task["reasoning"]
+        if (
+            not isinstance(reasoning, Mapping)
+            or not reasoning
+            or set(reasoning) - {"budget_tokens", "effort", "summary"}
+        ):
+            raise ValueError("invalid task reasoning policy")
+        from sieval.core.models.capabilities import ReasoningOptions
+
+        ReasoningOptions(**dict(reasoning))
+        if set(reasoning) == {"effort"}:
+            result["reasoning_effort"] = reasoning["effort"]
+        else:
+            result["reasoning"] = dict(reasoning)
+    return result
+
+
 def declared_output_budget(
-    task_name: str, task_class: type[Any], context: RequirementContext
-) -> OutputBudget | None:
+    task_name: str,
+    task_class: type[Any],
+    context: RequirementContext,
+    task: Mapping[str, Any],
+    models: Mapping[str, dict[str, Any]],
+) -> TokenBudgetPolicy | None:
     """What *task_class*'s ``output_budget_for`` declares for this task."""
     hook = (
         getattr(task_class, "output_budget_for", None)
@@ -990,15 +1019,52 @@ def declared_output_budget(
         else None
     )
     budget = hook(context) if callable(hook) else None
-    if budget is not None and not isinstance(budget, OutputBudget):
+    if isinstance(budget, OutputBudget):
+        budget = TokenBudgetPolicy(
+            budget.max_tokens, reserve=budget.reserve, window=budget.window
+        )
+    if budget is not None and not isinstance(budget, TokenBudgetPolicy):
         raise TypeError(
             f"Task '{task_name}' ({task_class.__name__}).output_budget_for must "
             f"return an OutputBudget or None, got {type(budget).__name__}"
         )
-    return budget
+    if "token_budget" not in task:
+        return budget
+    spec = task["token_budget"]
+    if not isinstance(spec, Mapping) or set(spec) - {
+        "max_new_tokens",
+        "max_total_tokens",
+    }:
+        raise ValueError(f"Task '{task_name}' invalid token_budget fields")
+    explicit = TokenBudgetPolicy(**dict(spec))
+    if budget is not None and budget != explicit:
+        raise ValueError(
+            f"Task '{task_name}' token_budget conflicts with its declared output budget"
+        )
+    sources = [context.infer_args]
+    binding = context.model_bindings.get("candidate")
+    if not isinstance(binding, NamedModelBinding):
+        raise ValueError(f"Task '{task_name}' token_budget requires a candidate model")
+    for _, entry in _config_model_chain(binding.config_name, models):
+        if isinstance(args := entry.get("args"), Mapping):
+            sources.append(args)
+    if budget is None:
+        sources.append(context.task_args)
+    for source in sources:
+        for key in (
+            "max_tokens",
+            "max_completion_tokens",
+            "max_new_tokens",
+            "max_output_tokens",
+        ):
+            if source.get(key) is not None:
+                raise ValueError(
+                    f"Task '{task_name}' token_budget conflicts with raw {key}"
+                )
+    return explicit
 
 
-def config_output_budgets(config: Mapping[str, Any]) -> dict[str, OutputBudget]:
+def config_output_budgets(config: Mapping[str, Any]) -> dict[str, TokenBudgetPolicy]:
     """The output budget each task declares (:func:`declared_output_budget`),
     by task name; a task that declares none, or whose class or model does
     not resolve, is left out."""
@@ -1010,7 +1076,7 @@ def config_output_budgets(config: Mapping[str, Any]) -> dict[str, OutputBudget]:
         name: _config_named_binding(name, _config_model_chain(name, models))
         for name in models
     }
-    budgets: dict[str, OutputBudget] = {}
+    budgets: dict[str, TokenBudgetPolicy] = {}
     for task_name, task_config in tasks.items():
         class_spec = task_config.get("class")
         if not isinstance(class_spec, str) or not class_spec:
@@ -1022,7 +1088,9 @@ def config_output_budgets(config: Mapping[str, Any]) -> dict[str, OutputBudget]:
             )
         except (ImportError, AttributeError, ValueError):
             continue
-        if not callable(getattr(task_class, "output_budget_for", None)):
+        if "token_budget" not in task_config and not callable(
+            getattr(task_class, "output_budget_for", None)
+        ):
             continue
         context = _config_requirement_context(
             task_name,
@@ -1032,7 +1100,9 @@ def config_output_budgets(config: Mapping[str, Any]) -> dict[str, OutputBudget]:
             datasets,
             bindings,
         )
-        budget = declared_output_budget(task_name, task_class, context)
+        budget = declared_output_budget(
+            task_name, task_class, context, task_config, models
+        )
         if budget is not None:
             budgets[task_name] = budget
     return budgets
@@ -1283,7 +1353,10 @@ def _config_requirement_context(
         model_bindings=model_bindings,
         task_args=cast(Mapping[str, JSONValue], task_args),
         dataset_config=cast(Mapping[str, JSONValue], copy.deepcopy(dataset_config)),
-        infer_args=cast(Mapping[str, JSONValue], copy.deepcopy(dict(infer_args))),
+        infer_args=cast(
+            Mapping[str, JSONValue],
+            copy.deepcopy(candidate_arguments(task_config, infer_args)),
+        ),
     )
 
 

@@ -19,7 +19,7 @@ from sieval.core.datasets import (
     repeat_index_of,
 )
 from sieval.core.models import EvalSubject, Model
-from sieval.core.models.budget import OutputBudget
+from sieval.core.models.budget import OutputBudget, TokenBudgetPolicy
 from sieval.core.models.requirements import (
     RequirementContext,
     TaskModelRequirement,
@@ -212,7 +212,9 @@ class Task[
         return cls.python_requires
 
     @classmethod
-    def output_budget_for(cls, context: RequirementContext) -> OutputBudget | None:
+    def output_budget_for(
+        cls, context: RequirementContext
+    ) -> OutputBudget | TokenBudgetPolicy | None:
         """The output budget this configured task asks its model with, if any.
 
         Return an :class:`~sieval.core.models.budget.OutputBudget` when the

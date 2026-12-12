@@ -89,7 +89,7 @@ from typing import Any, Literal, NotRequired, TypedDict, cast
 from loguru import logger
 
 from sieval.core.models import REQUEST_ENVELOPE_HTTP, REQUEST_ENVELOPE_KEY, Model
-from sieval.core.models.budget import OutputBudget
+from sieval.core.models.budget import OutputBudget, TokenBudgetPolicy
 from sieval.core.models.subject import EvalSubject, ServingFingerprint, subject_call_key
 from sieval.core.types import JSONValue
 from sieval.core.utils.canonical import canonical_json
@@ -592,7 +592,7 @@ OUTPUT_BUDGET_KEY = "output_budget"
 
 
 def with_output_budget(
-    task_args: Mapping[str, JSONValue], budget: OutputBudget | None
+    task_args: Mapping[str, JSONValue], budget: OutputBudget | TokenBudgetPolicy | None
 ) -> dict[str, JSONValue]:
     """*task_args* with the task's declared output budget, when it declares one.
 
