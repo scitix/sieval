@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- Tasks can declare a candidate `token_budget` with `max_new_tokens`,
+  `max_total_tokens` or both. The total counts the rendered prompt once per
+  candidate and requires a reliable engine count. Use `reasoning.effort` or
+  `reasoning.budget_tokens` independently. Explicit request limits remain
+  exact. Existing `OutputBudget` declarations retain their inference identity.
+
 ### Fixed
 
 - Explicit `json_object` requests on endpoints without a model profile now

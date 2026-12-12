@@ -321,3 +321,82 @@ class TestFitCheck:
             ServingShortfallError, match=r"needs 8192 tokens \(its min_context\)"
         ):
             check_context_fits(config, None)
+
+
+class PolicyTask(AnswerTask):
+    async def infer(self, pre, ctx):
+        return await self.model.agenerate(pre)
+
+
+def _policy(tmp_path: Path, spec: str = "max_new_tokens: 2048, max_total_tokens: 3300"):
+    config = _config(tmp_path, "PolicyTask")
+    config.write_text(
+        config.read_text().replace(
+            "    dataset: ds", "    dataset: ds\n    token_budget: {" + spec + "}"
+        )
+    )
+    return config
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("spec", "expected"),
+    [
+        ("max_new_tokens: 2048, max_total_tokens: 3300", {"Q1": 2048, "Q3": 300}),
+        ("max_total_tokens: 3300", {"Q1": 3200, "Q3": 300}),
+        ("max_new_tokens: 2048", {"Q1": 2048, "Q3": 1096}),
+    ],
+)
+async def test_policy_sizes_candidate(tmp_path, wire, spec, expected):  # noqa: F811
+    engine = _Engine()
+    wire.before = engine
+    await arun_session(_policy(tmp_path, spec))
+    assert engine.sent == expected
+
+
+@pytest.mark.anyio
+async def test_total_requires_engine_count(tmp_path, wire):  # noqa: F811
+    engine = _Engine(tokenize=False)
+    wire.before = engine
+    await arun_session(_policy(tmp_path))
+    assert engine.sent == {}
+    assert engine.counted == []
+    assert all(
+        c.error_reason == "budget_overflow"
+        for c in (await _contexts(tmp_path / "results" / "t")).values()
+    )
+
+
+@pytest.mark.parametrize(
+    "override",
+    ["max_tokens", "max_completion_tokens", "max_new_tokens", "max_output_tokens"],
+)
+@pytest.mark.parametrize("source", ["task", "root"])
+def test_exact_limits_never_mix_with_policy(tmp_path, override, source):
+    import yaml
+
+    from sieval.cli.resolution import config_output_budgets
+
+    data = yaml.safe_load(_policy(tmp_path).read_text())
+    if source == "task":
+        data["tasks"]["t"]["infer_args"] = {override: 4096}
+    else:
+        data["models"]["candidate"]["args"][override] = 4096
+    with pytest.raises(ValueError, match="conflicts with raw"):
+        config_output_budgets(data)
+
+
+def test_reasoning_normalizes_without_spending_tokens():
+    from sieval.cli.resolution import candidate_arguments
+
+    args = candidate_arguments({"reasoning": {"effort": "high"}}, {})
+    assert args == {"reasoning_effort": "high"}
+    with pytest.raises(ValueError, match="only once"):
+        candidate_arguments({"reasoning": {"budget_tokens": 1024}}, args)
+    with pytest.raises(ValueError, match="mutually exclusive"):
+        candidate_arguments(
+            {"reasoning": {"effort": "high", "budget_tokens": 1024}}, {}
+        )
+    assert candidate_arguments({"reasoning": {"budget_tokens": 1024}}, {}) == {
+        "reasoning": {"budget_tokens": 1024}
+    }

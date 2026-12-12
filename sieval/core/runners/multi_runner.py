@@ -11,7 +11,7 @@ from typing import Any, Literal, Self
 import anyio
 from loguru import logger
 
-from sieval.core.models.budget import OutputBudget
+from sieval.core.models.budget import OutputBudget, TokenBudgetPolicy
 from sieval.core.tasks.concurrency import prepare_limiters
 from sieval.core.tasks.context import TaskAction
 from sieval.core.tasks.run_meta import warn_unmatched_judge_refs
@@ -146,7 +146,7 @@ class MultiTaskRunner:
         serving_group: str | None = None,
         engine_guard: EngineGuard | None = None,
         served_context: dict[str, JSONValue] | None = None,
-        output_budget: OutputBudget | None = None,
+        output_budget: OutputBudget | TokenBudgetPolicy | None = None,
     ) -> Self:
         """Register a task for parallel execution.
 

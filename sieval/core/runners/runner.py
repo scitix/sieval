@@ -30,6 +30,7 @@ from sieval.core.models.budget import (
     BUDGET_OVERFLOW,
     BudgetOverflowError,
     OutputBudget,
+    TokenBudgetPolicy,
     WindowSizing,
 )
 from sieval.core.models.overflow import (
@@ -617,7 +618,7 @@ class TaskRunner:
         serving_group: str | None = None,
         engine_guard: EngineGuard | None = None,
         served_context: dict[str, JSONValue] | None = None,
-        output_budget: OutputBudget | None = None,
+        output_budget: OutputBudget | TokenBudgetPolicy | None = None,
     ):
         """*inference_recipe* is the serving plan of the model under test,
         without its checkpoint (``None`` when SiEval does not serve it), and
@@ -3044,6 +3045,12 @@ class TaskRunner:
     def _sizing(self) -> WindowSizing | None:
         """How the model under test's requests are sized, when the task
         declares a budget and its served window is known."""
+        if isinstance(self._output_budget, TokenBudgetPolicy):
+            if not isinstance(self._subject, Model) or self._context_limit is None:
+                raise ValueError(
+                    "token_budget requires a candidate model with a known context limit"
+                )
+            return self._output_budget.sizing(self._context_limit)
         if self._output_budget is None or self._context_limit is None:
             return None
         if not isinstance(self._subject, Model):

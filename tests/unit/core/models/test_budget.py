@@ -235,3 +235,44 @@ class TestAnEngineThatCannotCount:
         with overflow_scope(scope):
             output = await judge.agenerate("hi", max_tokens=512)
         assert output.budget is None
+
+
+def test_policy_preserves_legacy_identity_and_reasoning():
+    from sieval.core.models.budget import TokenBudgetPolicy
+
+    assert (
+        TokenBudgetPolicy(8192, reserve=32).to_json()
+        == OutputBudget(8192, 32).to_json()
+    )
+    policy = TokenBudgetPolicy(8192, 32768)
+    assert policy.to_json() != OutputBudget(8192).to_json()
+    sizing = policy.sizing(65536)
+    assert size_budget(8192, 4096, sizing) == 8192
+    assert size_budget(8192, 30000, sizing) == 2768
+    with pytest.raises(ValueError, match="reasoning"):
+        size_budget(8192, 30720, sizing, reasoning_budget=2048)
+    assert size_budget(8192, 30719, sizing, reasoning_budget=2048) == 2049
+
+
+@pytest.mark.parametrize(
+    "spec",
+    [
+        {},
+        {"max_total_tokens": True},
+        {"max_new_tokens": 0},
+        {"max_new_tokens": 8, "max_total_tokens": "10"},
+    ],
+)
+def test_policy_rejects_invalid_bounds(spec):
+    from sieval.core.models.budget import TokenBudgetPolicy
+
+    with pytest.raises(ValueError):
+        TokenBudgetPolicy(**spec)
+
+
+def test_reasoning_config_survives_the_request_builder():
+    model = _chat().with_args(reasoning={"budget_tokens": 1024})
+    request = model._build_generate_request("hi", n=3)
+    assert request.sampling.n == 3
+    assert request.reasoning.budget_tokens == 1024
+    assert request.reasoning.effort is None

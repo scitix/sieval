@@ -323,6 +323,11 @@ def kwargs_to_request(
     effort = kw.pop("reasoning_effort", None)
     if effort is not None and not isinstance(effort, str):
         raise TypeError("reasoning_effort must be a string")
+    if isinstance(reasoning, Mapping) and reasoning:
+        from .capabilities import ReasoningOptions
+
+        ReasoningOptions(**dict(reasoning))
+        reasoning = ReasoningParams(**dict(reasoning))
     if reasoning is None:
         reasoning_params = ReasoningParams(effort=effort)
     elif isinstance(reasoning, ReasoningParams):

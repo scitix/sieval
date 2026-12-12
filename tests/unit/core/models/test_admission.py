@@ -191,7 +191,7 @@ class TestModelAdmission:
             return_value=httpx.MockTransport(engine),
         ):
             model = SglangGenModel(model="m", api_base="http://e", api_key="k")
-        model.pool._token_budget = budget
+        model.pool._kv_admission_budget = budget
 
         await model.agenerate("hi", n=4, max_tokens=100)
 
@@ -231,7 +231,7 @@ class TestModelAdmission:
         ):
             model = SglangGenModel(model="m", api_base="http://e", api_key="k")
         pending = PendingTokenBudget(resolve)
-        model.pool._token_budget = pending
+        model.pool._kv_admission_budget = pending
         # Bound, not read: planning sends no request.
         assert model.pool.token_budget is None
         assert reads == []

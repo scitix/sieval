@@ -21,7 +21,7 @@ from sieval.core.utils.concurrency import CompositeLimiter
 
 from ._engine_source import EngineSource
 from ._fingerprint import fingerprint_mapping
-from .admission import PendingTokenBudget, TokenBudget
+from .admission import KVAdmissionBudget, PendingKVAdmissionBudget
 
 # These names select or mutate binding resources; they are never provider wire
 # extensions.  Composition layers and the legacy ``Model`` bridge share this
@@ -356,12 +356,18 @@ class ConnectionPool[ConnectionT]:
         connection: ConnectionT,
         identity: ConnectionIdentity,
         shared_limiter: Limiter | None = None,
-        token_budget: TokenBudget | PendingTokenBudget | None = None,
+        kv_admission_budget: KVAdmissionBudget | PendingKVAdmissionBudget | None = None,
+        *,
+        token_budget: KVAdmissionBudget | PendingKVAdmissionBudget | None = None,
     ) -> None:
         self._connection = connection
         self._identity = identity
         self._shared_limiter = shared_limiter
-        self._token_budget = token_budget
+        if kv_admission_budget is not None and token_budget is not None:
+            raise ValueError("set only kv_admission_budget")
+        self._kv_admission_budget = (
+            kv_admission_budget if kv_admission_budget is not None else token_budget
+        )
         self._state_lock = anyio.Lock()
         self._drained = anyio.Event()
         self._close_complete = anyio.Event()
@@ -394,17 +400,24 @@ class ConnectionPool[ConnectionT]:
         return self._shared_limiter
 
     @property
-    def token_budget(self) -> TokenBudget | None:
+    def token_budget(self) -> KVAdmissionBudget | None:
+        """Compatibility alias."""
+        return self.kv_admission_budget
+
+    @property
+    def kv_admission_budget(self) -> KVAdmissionBudget | None:
         """The engine's KV admission; ``None`` for none or not resolved yet."""
 
-        budget = self._token_budget
-        return budget.resolved if isinstance(budget, PendingTokenBudget) else budget
+        budget = self._kv_admission_budget
+        return (
+            budget.resolved if isinstance(budget, PendingKVAdmissionBudget) else budget
+        )
 
-    async def admission(self) -> TokenBudget | None:
+    async def admission(self) -> KVAdmissionBudget | None:
         """The engine's KV admission, resolving a pending one first."""
 
-        budget = self._token_budget
-        if isinstance(budget, PendingTokenBudget):
+        budget = self._kv_admission_budget
+        if isinstance(budget, PendingKVAdmissionBudget):
             return await budget.resolve()
         return budget
 
@@ -457,7 +470,7 @@ class ConnectionPool[ConnectionT]:
     ) -> AsyncIterator[ConnectionT]:
         """Admit one request, enter shared/local limits, and yield the client.
 
-        *tokens* is reserved from :attr:`token_budget` after those limits.
+        *tokens* is reserved from :attr:`kv_admission_budget` after those limits.
         """
 
         async with self._state_lock:

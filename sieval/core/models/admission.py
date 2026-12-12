@@ -2,10 +2,10 @@
 
 One ``n: 16`` request at 28672 tokens holds what 16 ``n: 1`` ones do, so a
 request count does not bound an engine's KV cache. Past it, the engine
-retracts running requests and queues the rest. :class:`TokenBudget` admits by
+retracts running requests and queues the rest. :class:`KVAdmissionBudget` admits by
 tokens instead, before the request is sent, so no client timeout runs while
-it waits. :class:`AdaptiveTokenBudget` also holds requests back while the
-engine reports it is congested. :class:`PendingTokenBudget` defers either to
+it waits. :class:`AdaptiveKVAdmissionBudget` also holds requests back while the
+engine reports it is congested. :class:`PendingKVAdmissionBudget` defers either to
 the first request, for an engine not up when its root was bound.
 
 AI-Generated Code - Claude Opus 5.5 (Anthropic)
@@ -30,7 +30,7 @@ def _at_least(name: str, value: int, *, minimum: int = 1) -> int:
     return value
 
 
-class TokenBudget:
+class KVAdmissionBudget:
     """A first-come-first-served gate over *capacity* KV tokens.
 
     A request reserves ``n * min(context, max_tokens + headroom)`` tokens
@@ -102,7 +102,7 @@ class TokenBudget:
 
 
 class _Reservation:
-    def __init__(self, budget: TokenBudget, tokens: int) -> None:
+    def __init__(self, budget: KVAdmissionBudget, tokens: int) -> None:
         self._budget = budget
         self._tokens = tokens
 
@@ -136,8 +136,8 @@ class LoadProbe(Protocol):
     async def aclose(self) -> None: ...
 
 
-class AdaptiveTokenBudget(TokenBudget):
-    """A :class:`TokenBudget` that also waits while the engine is congested.
+class AdaptiveKVAdmissionBudget(KVAdmissionBudget):
+    """A :class:`KVAdmissionBudget` that also waits while the engine is congested.
 
     While requests wait, one of them reads *probe* every *interval* seconds.
     The engine is congested while it reports waiting requests or a KV pool at
@@ -280,7 +280,7 @@ class AdaptiveTokenBudget(TokenBudget):
         await self._probe.aclose()
 
 
-class PendingTokenBudget:
+class PendingKVAdmissionBudget:
     """KV admission for an engine not up when the root was bound.
 
     *resolve* runs once, at the first request (the engine is up by then), and
@@ -288,19 +288,21 @@ class PendingTokenBudget:
     raised to every later request, so a broken engine is not read per request.
     """
 
-    def __init__(self, resolve: Callable[[], Awaitable[TokenBudget | None]]) -> None:
+    def __init__(
+        self, resolve: Callable[[], Awaitable[KVAdmissionBudget | None]]
+    ) -> None:
         self._resolve = resolve
         self._lock = anyio.Lock()
         self._done = False
-        self._budget: TokenBudget | None = None
+        self._budget: KVAdmissionBudget | None = None
         self._error: Exception | None = None
 
     @property
-    def resolved(self) -> TokenBudget | None:
+    def resolved(self) -> KVAdmissionBudget | None:
         """The budget once resolved; ``None`` before that or for none."""
         return self._budget
 
-    async def resolve(self) -> TokenBudget | None:
+    async def resolve(self) -> KVAdmissionBudget | None:
         if not self._done:
             async with self._lock:
                 if not self._done:
@@ -315,5 +317,11 @@ class PendingTokenBudget:
         return self._budget
 
     async def aclose(self) -> None:
-        if isinstance(self._budget, AdaptiveTokenBudget):
+        if isinstance(self._budget, AdaptiveKVAdmissionBudget):
             await self._budget.aclose()
+
+
+# Compatibility imports for pre-policy callers.
+TokenBudget = KVAdmissionBudget
+AdaptiveTokenBudget = AdaptiveKVAdmissionBudget
+PendingTokenBudget = PendingKVAdmissionBudget
