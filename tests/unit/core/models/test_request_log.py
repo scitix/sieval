@@ -1608,3 +1608,59 @@ class TestOutcomesPartitionAttempts:
         [summary] = counts["infer"].values()
         assert sum(summary["outcomes"].values()) == summary["attempts"] == len(script)
         assert all(n == 1 for n in summary["outcomes"].values())
+
+
+@pytest.mark.anyio
+async def test_phase_clocks_split_dispatch_and_consumer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    now = [0.0]
+    monkeypatch.setattr(rl, "time", types.SimpleNamespace(monotonic=lambda: now[0]))
+    attempt = rl._Attempt(1, 0, 0, {})
+    trace = rl._sent_trace(attempt, None)
+    for stamp, name in enumerate(
+        (
+            "connection.connect_tcp.started",
+            "connection.connect_tcp.complete",
+            "connection.start_tls.started",
+            "connection.start_tls.complete",
+            "http11.send_request_headers.started",
+            "http11.receive_response_headers.complete",
+        ),
+        1,
+    ):
+        now[0] = stamp
+        await trace(name, {})
+
+    class Body(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            now[0] += 1
+            yield b"hello"
+
+    async for chunk in rl._AttemptStream(Body(), attempt):
+        assert chunk == b"hello"
+        now[0] += 2
+    assert attempt.phases == {
+        "dispatch_s": 1,
+        "tcp_s": 1,
+        "tls_s": 1,
+        "headers_s": 6,
+        "first_chunk_s": 7,
+        "consumer_s": 2,
+    }
+    assert attempt.ended == 9
+
+
+@pytest.mark.anyio
+async def test_lag_is_accounted_and_timer_disarmed_on_close(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    attempt = rl._Attempt(1, 0, 0, {})
+    attempt.monitor()
+    timer = attempt._timer
+    assert timer is not None
+    with monkeypatch.context() as patch:
+        patch.setattr(rl.asyncio.get_running_loop(), "time", lambda: timer.when() + 0.5)
+        attempt.end()
+    assert timer.cancelled()
+    assert attempt.phases["loop_lag_max_s"] == 0.5
