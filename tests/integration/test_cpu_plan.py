@@ -30,7 +30,12 @@ async def test_frozen_endpoint_plan(tmp_path):
         verify_plan(plan, {}, expected_digest=plan["input_digest"])
     facts = {
         group["key"]: {
-            "candidate": {"window": 4096, "engine": "sglang", "counts_prompt": True}
+            "candidate": {
+                "window": 4096,
+                "engine": "sglang",
+                "dialect": "openai_chat",
+                "counts_prompt": True,
+            }
         }
     }
     verify_plan(plan, facts, expected_digest=plan["input_digest"])

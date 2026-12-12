@@ -43,3 +43,156 @@ def test_vllm_breadth_uses_requirement():
     config["models"]["m"]["infer"] = {"overrides": {"max-logprobs": 25}}
     with pytest.raises(ValueError, match="max_logprobs"):
         plan_serving_groups(config, {"m": _plan(backend="vllm", max_logprobs=25)})
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("dialect", ["openai_completions", "sglang_native"])
+async def test_sglang_radix_truncation(dialect):
+    from sieval.cli.scoring import scoring_evidence, sglang_radix_truncation
+
+    model = _endpoint("sglang", dialect)
+    report = await sglang_radix_truncation(model)
+    assert report["prompt_positions"] == [4, 4]
+    assert model.alogprobs.await_count == 2
+    assert model.alogprobs.await_args_list[0] == model.alogprobs.await_args_list[1]
+    answer = model.alogprobs.return_value
+    from types import SimpleNamespace
+
+    model.alogprobs.side_effect = [
+        answer,
+        SimpleNamespace(usage=answer.usage, logprobs=[None, -1.0]),
+    ]
+    with pytest.raises(ValueError, match="incomplete prompt"):
+        await sglang_radix_truncation(model)
+    model.deployment.facts.prefix_cache_enabled = True
+    with pytest.raises(ValueError, match="prefix_cache"):
+        await scoring_evidence(model, score=True, breadth=0)
+    model.deployment.facts.prefix_cache_enabled = False
+    assert (await scoring_evidence(model, score=True, breadth=0))["checks"][0][
+        "prefix_cache_enabled"
+    ] is False
+    assert model.alogprobs.await_count == 4
+
+
+def _endpoint(engine, dialect):
+    from types import SimpleNamespace as NS
+    from typing import Any
+    from unittest.mock import AsyncMock
+
+    model: Any = NS(
+        dialect_id=dialect,
+        deployment=NS(
+            engine=NS(engine_id=engine),
+            facts=NS(
+                engine_version="fixture",
+                prefix_cache_enabled=None,
+                max_top_logprobs=None,
+            ),
+            fingerprint="fake",
+        ),
+        alogprobs=AsyncMock(
+            return_value=NS(
+                usage={"input_tokens": 4, "output_tokens": 1},
+                logprobs=[None, -1.0, -2.0, -3.0, -4.0],
+                top_logprobs=[dict.fromkeys("ABCD", -2.0)],
+            )
+        ),
+    )
+    return model
+
+
+@pytest.mark.anyio
+async def test_vllm_max_logprobs_default():
+    from sieval.cli.scoring import (
+        probe_record,
+        scoring_evidence,
+        vllm_max_logprobs_default,
+    )
+
+    model = _endpoint("vllm", "openai_completions")
+    evidence = await scoring_evidence(model, score=True, breadth=4)
+    assert evidence["checks"][-1]["observed"] == 4
+    assert model.alogprobs.await_count == 3
+    with pytest.raises(ValueError, match="observed 4"):
+        await vllm_max_logprobs_default(model, 100)
+    with pytest.raises(ValueError, match="image"):
+        probe_record(evidence, image_digest="", launch={})
+    record = probe_record(
+        evidence, image_digest="sha256:fixture", launch={"max_logprobs": 4}
+    )
+    assert record["version"] == "fixture"
+    assert (
+        record["launch_digest"]
+        != probe_record(
+            evidence, image_digest="sha256:fixture", launch={"max_logprobs": 100}
+        )["launch_digest"]
+    )
+    model.deployment.facts.max_top_logprobs = 20
+    with pytest.raises(ValueError, match="20 below 100"):
+        await scoring_evidence(model, score=False, breadth=100)
+
+
+@pytest.mark.anyio
+async def test_unlaunched_roots_do_not_receive_probes():
+    from sieval.cli.scoring import verify_scoring
+
+    model = _endpoint("sglang", "sglang_native")
+    config = _config({"score": {"class": SCORING}, "other": {}})
+    assert await verify_scoring(config, {"m": model}, {"other"}) == {}
+    assert (
+        await verify_scoring(
+            config, {"m": model}, {"score"}, unlaunched=frozenset({"m"})
+        )
+        == {}
+    )
+    assert model.alogprobs.await_count == 0
+    info = await verify_scoring(config, {"m": model}, {"score"})
+    assert info["m"]["checks"][0]["source"] == "probe:sglang_radix_truncation"
+
+
+def test_score_gate_in_cpu_plan():
+    from sieval.cli.cpu_plan import cpu_plan, verify_plan
+
+    cfg = _config({"score": {"class": SCORING}, "gen": _gen(12)})
+    groups = plan_serving_groups(cfg, {"m": _plan()})
+    plan = cpu_plan(cfg, groups, roles={}, identities={}, launches={}, artifacts={})
+    gen, score = plan["groups"]
+    assert not gen["constraints"]
+    assert score["constraints"][0]["params"] == {"disable_radix_cache": True}
+    facts = {g.key: {"m": {"engine": "sglang", "window": 32768}} for g in groups}
+    with pytest.raises(ValueError, match="prefix_cache"):
+        verify_plan(plan, facts, expected_digest=plan["input_digest"])
+    facts[score["key"]]["m"]["prefix_cache_enabled"] = False
+    verify_plan(plan, facts, expected_digest=plan["input_digest"])
+
+
+def test_vllm_setup_accepts_larger_breadth_and_fails_closed():
+    from sieval.cli.cpu_plan import cpu_plan, verify_plan
+
+    cfg = _config({"score": {"class": "sieval.tasks.MMLUFewShotCLPTask"}})
+    groups = plan_serving_groups(cfg, {"m": _plan(backend="vllm")})
+    plan = cpu_plan(cfg, groups, roles={}, identities={}, launches={}, artifacts={})
+    key = groups[0].key
+    facts = {key: {"m": {"engine": "vllm", "window": 32768, "max_top_logprobs": 128}}}
+    verify_plan(plan, facts, expected_digest=plan["input_digest"])
+    facts[key]["m"]["max_top_logprobs"] = 20
+    with pytest.raises(ValueError, match="max_top_logprobs"):
+        verify_plan(plan, facts, expected_digest=plan["input_digest"])
+
+
+def test_rules_have_replayable_sources():
+    from dataclasses import replace
+
+    from sieval.core.models.constraints import (
+        ANTHROPIC_MAX,
+        BREADTH,
+        CACHE,
+        ECHO,
+        NATIVE_MIN,
+    )
+
+    rules = [ANTHROPIC_MAX, BREADTH, *CACHE.values(), ECHO, NATIVE_MIN]
+    assert len({rule.id for rule in rules}) == len(rules)
+    for rule in rules:
+        with pytest.raises(ValueError, match="probe"):
+            replace(rule, source="vendor defaults")

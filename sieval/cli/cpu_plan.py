@@ -8,7 +8,13 @@ from typing import Any
 
 from sieval.cli.resolution import config_task_candidates
 from sieval.cli.serving import ServingGroup, task_context_needs
-from sieval.core.models.constraints import BREADTH, CACHE
+from sieval.core.models.constraints import (
+    ANTHROPIC_MAX,
+    BREADTH,
+    CACHE,
+    ECHO,
+    NATIVE_MIN,
+)
 from sieval.core.tasks.run_meta import RESULT_SCHEMA_VERSION, digest
 
 PLAN_VERSION = 1
@@ -47,6 +53,7 @@ def cpu_plan(
     identities: Mapping[str, dict[str, str | None]],
     launches: Mapping[str, set[str]],
     artifacts: Mapping[str, str],
+    dialects: Mapping[str, str] | None = None,
     work: Mapping[str, dict[str, int]] | None = None,
 ) -> dict[str, Any]:
     """Bind a checked grouping to frozen inputs, with no launch or model call.
@@ -99,13 +106,28 @@ def cpu_plan(
                         "window": model.get("context_limit"),
                         "launch": key in launches.get(group.key, set()),
                         "native": (model.get("context") or {}).get("native"),
-                        "dialect": model.get("dialect"),
+                        "dialect": (dialects or {}).get(key, model.get("dialect")),
                         "concurrency_limit": model.get("concurrency_limit"),
                     },
                 )
                 if key == root:
                     engine = expected["engine"]
                     req = candidates[name][1]
+                    for check, applies in (
+                        (NATIVE_MIN, req.input_scoring or req.sampled_logprobs),
+                        (ECHO, req.input_scoring),
+                        (ANTHROPIC_MAX, True),
+                    ):
+                        if applies and expected["dialect"] == check.scope:
+                            constraints.append(
+                                {
+                                    "id": check.id,
+                                    "source": check.source,
+                                    "task": name,
+                                    "root": root,
+                                    "phase": "request",
+                                }
+                            )
                     if engine in CACHE and req.input_scoring:
                         rule = CACHE[engine]
                         expected["prefix_cache_enabled"] = False

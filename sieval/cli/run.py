@@ -1127,6 +1127,7 @@ async def _run_dry_run(
             [g.group for g in groups],
             roles=staged.roles if staged else {},
             identities=record.stage_identities,
+            dialects=record.dialects,
             launches=launches_by_group,
             artifacts={g.key: digest(g.plan_dicts) for g in groups},
             work={

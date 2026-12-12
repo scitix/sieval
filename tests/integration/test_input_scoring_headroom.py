@@ -208,7 +208,15 @@ class TestInputScoringHeadroom:
         assert float(_flag(argv, "--mem-fraction-static") or 0) < 0.90
         assert "input scoring by score" in headroom["reason"]
 
+        group = data["plan"]["groups"][0]
+        assert group["roots"]["subject"]["dialect"] == "sglang_native"
+        assert {item["id"] for item in group["constraints"]} == {
+            "sglang_native.scoring.minimum",
+            "sglang.input_scoring.prefix_cache",
+        }
+        assert not engine.prompts
         _run(config)
+        assert "--disable-radix-cache" in argv
         assert engine.argv == [argv]
         plans = yaml.safe_load((tmp_path / "results" / "infer_plans.yaml").read_text())
         assert plans["models"]["subject"] == data["models"]["subject"]["plan"]
@@ -230,7 +238,11 @@ class TestInputScoringHeadroom:
 
         report = _run(_write(tmp_path, QUESTIONS), resume=True)
 
-        assert engine.prompts == ["Q3"]
+        # The two readiness calls precede scoring. Neither replayed sample
+        # should reach the endpoint after a compatible resume.
+        cold, warm, sample = engine.prompts
+        assert cold == warm and cold not in QUESTIONS
+        assert sample == "Q3"
         assert "--chunked-prefill-size" in engine.argv[0]
         assert (report["score"]["scored"], report["score"]["total"]) == (3, 3)
         meta = _meta(tmp_path)

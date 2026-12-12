@@ -6,6 +6,8 @@ AI-Generated Code - GPT-6 (OpenAI)
 from collections.abc import Mapping
 from typing import Any
 
+from anyio.to_thread import run_sync
+
 from sieval.cli.resolution import config_task_candidates
 from sieval.core.models.constraints import BREADTH, CACHE
 from sieval.core.models.model import Model
@@ -14,7 +16,7 @@ from sieval.core.tasks.run_meta import digest
 _PROMPT = "Compute the sum of the first ten positive integers. The result is"
 
 
-async def probe_input_scoring(model: Model) -> dict[str, Any]:
+async def _probe_input_scoring(model: Model) -> dict[str, Any]:
     """Exercise the selected frontend twice on identical text.
 
     A successful pair demonstrates coverage on this route, not that every
@@ -41,8 +43,26 @@ async def probe_input_scoring(model: Model) -> dict[str, Any]:
     return {"source": rule.source, "prompt_positions": counts}
 
 
+async def sglang_radix_truncation(model: Model) -> dict[str, Any]:
+    if model.deployment.engine.engine_id != "sglang":
+        raise ValueError("sglang_radix_truncation needs SGLang")
+    return await _probe_input_scoring(model)
+
+
+async def vllm_echo_prefix_cache(model: Model) -> dict[str, Any]:
+    if model.deployment.engine.engine_id != "vllm":
+        raise ValueError("vllm_echo_prefix_cache needs vLLM")
+    return await _probe_input_scoring(model)
+
+
 async def vllm_max_logprobs_default(model: Model, minimum: int) -> dict[str, Any]:
     """Measure a lower bound for this instance. Never assume a default."""
+    if (
+        model.deployment.engine.engine_id != "vllm"
+        or type(minimum) is not int
+        or minimum < 1
+    ):
+        raise ValueError("vllm_max_logprobs_default needs vLLM and a positive breadth")
     result = await model.alogprobs(_PROMPT, echo=False, logprobs=minimum, max_tokens=1)
     width = len(result.top_logprobs[0]) if result.top_logprobs else 0
     if width < minimum:
@@ -62,7 +82,12 @@ async def scoring_evidence(
         if facts.prefix_cache_enabled is True:
             raise ValueError(f"{rule.id}: {rule.remedy}")
         if facts.prefix_cache_enabled is None:
-            checks.append(await probe_input_scoring(model))
+            probe = (
+                sglang_radix_truncation
+                if engine == "sglang"
+                else vllm_echo_prefix_cache
+            )
+            checks.append(await probe(model))
         else:
             checks.append({"source": rule.source, "prefix_cache_enabled": False})
     if breadth and engine == BREADTH.scope:
@@ -83,12 +108,21 @@ async def scoring_evidence(
 
 
 async def verify_scoring(
-    config: Mapping[str, Any], models: Mapping[str, Model], tasks: set[str]
+    config: Mapping[str, Any],
+    models: Mapping[str, Model],
+    tasks: set[str],
+    *,
+    unlaunched: frozenset[str] = frozenset(),
 ) -> dict[str, Any]:
     """Only score active roots. A warm probe must hit the actual candidate dialect."""
     required: dict[str, tuple[bool, int]] = {}
-    for task, (root, req) in config_task_candidates(config).items():
-        if task not in tasks or not (req.input_scoring or req.min_top_logprobs):
+    candidates = await run_sync(config_task_candidates, config)
+    for task, (root, req) in candidates.items():
+        if (
+            root in unlaunched
+            or task not in tasks
+            or not (req.input_scoring or req.min_top_logprobs)
+        ):
             continue
         key = config["tasks"][task].get("model") or root
         score, width = required.get(key, (False, 0))

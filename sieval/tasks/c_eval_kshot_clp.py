@@ -13,9 +13,7 @@ tokens to be in the returned top-k and raises otherwise, so a too-small top-k
 fails the sample loudly instead of argmax-ing a subset.
 
 Infra requirement for faithful reproduction: the serving backend must return a
-top-k large enough to always include A/B/C/D. SGLang serves ``logprobs=100`` out
-of the box; on vLLM start with ``--max-logprobs 100`` (default 20 can drop
-option tokens). ``DEFAULT_LOGPROBS`` is 100 to match.
+top-k large enough to cover A/B/C/D. The task requests 100 by default.
 
 Deviations from the reference:
 - Eval split is ``test`` (its labels are now public); ``evaluator_series/eval.py``
@@ -79,7 +77,7 @@ SUBJECT_COUNT_FIELD = "n_subjects"
 CHOICES = ("A", "B", "C", "D")
 _FEWSHOT_SPLIT = "dev"
 # Must be large enough that all of A/B/C/D land in the returned top-k. The
-# validated run used 100; vLLM needs `--max-logprobs 100` (default 20).
+# validated run used 100.
 DEFAULT_LOGPROBS = 100
 
 # Subject → topic category from the C-Eval paper (Table 8 / Figure 1). Category
@@ -167,8 +165,7 @@ CEVAL_CATEGORY_SUBJECTS = {
             "A/B/C/D argmax via one-call top_logprobs (equivalent to the "
             "reference's softmax(logits[A,B,C,D]) while all four option tokens "
             "are in top-k; requires them present and fails otherwise). Faithful "
-            "reproduction needs a top-k covering A/B/C/D (default logprobs=100; "
-            "vLLM --max-logprobs 100, default 20; SGLang serves 100). Eval split "
+            "reproduction needs a top-k covering A/B/C/D (default 100). Eval split "
             "is the released test set (reference scored val). Score is the "
             "macro-average over the 52 subjects (C-Eval paper Table 3), unlike "
             "lm-eval ceval-valid which micro-averages (weight_by_size). "
