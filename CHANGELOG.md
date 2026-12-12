@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- JSON output requests on endpoints without an authoritative model profile now
+  retain the existing response-time JSON validation instead of failing setup
+  with `model_outcome_missing`. Unknown support remains guarded on every request;
+  malformed JSON is still rejected. Existing request behavior and result schemas
+  are unchanged.
+
 ## [0.18.0] - 2026-12-11
 
 A minor bump with no change to stored results: `RESULT_SCHEMA_VERSION` stays 1

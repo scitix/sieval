@@ -802,7 +802,7 @@ class _ExternalProvenanceContext:
 
 
 class _PR1CompatibilityServingReconciler:
-    """Keep existing scoring paths behind their named response guards.
+    """Keep response-validated capabilities behind their named response guards.
 
     PR #1 does not claim model support from a dialect descriptor.  In the
     absence of an authoritative #27/#59 profile, capabilities with existing

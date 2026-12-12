@@ -3383,6 +3383,79 @@ tasks:
         ]
 
     @pytest.mark.anyio
+    @pytest.mark.parametrize("malformed", [False, True])
+    async def test_unknown_json_endpoint_validates_each_response(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, malformed: bool
+    ) -> None:
+        from sieval.core.models.dialect import OutputContractError
+
+        config_path = self._config(
+            tmp_path,
+            """
+models:
+  m:
+    name: org/unknown-model
+    dialect: openai_chat
+    api_base: https://example.invalid/v1
+    api_key: test-key
+    args:
+      stream: false
+      response_format:
+        type: json_object
+tasks:
+  chat:
+    class: fake.ChatTask
+    dataset:
+      class: fake.Dataset
+    model: m
+""",
+        )
+        session = EvalSession(config_path)
+        with patch("sieval.cli.session.resolve_task_class", return_value=self.ChatTask):
+            session._setup_prelaunch_reconciliation()
+            session._setup_postlaunch_reconciliation()
+            session._setup_models()
+
+        reply = r'{"answer":true,"reason":"\(x\)"}' if malformed else '{"answer":true}'
+
+        async def send(
+            _client: httpx.AsyncClient, request: httpx.Request, **_kwargs: Any
+        ) -> httpx.Response:
+            assert json.loads(request.content)["response_format"] == {
+                "type": "json_object"
+            }
+            return httpx.Response(
+                200,
+                request=request,
+                json={
+                    "id": "json-probe",
+                    "object": "chat.completion",
+                    "created": 0,
+                    "model": "org/unknown-model",
+                    "choices": [
+                        {
+                            "index": 0,
+                            "finish_reason": "stop",
+                            "message": {"role": "assistant", "content": reply},
+                        }
+                    ],
+                },
+            )
+
+        monkeypatch.setattr(httpx.AsyncClient, "send", send)
+        async with session.models["m"].pool:
+            if malformed:
+                with pytest.raises(OutputContractError, match="not valid JSON"):
+                    await session.models["m"].agenerate(
+                        [{"role": "user", "content": "Return JSON"}]
+                    )
+            else:
+                output = await session.models["m"].agenerate(
+                    [{"role": "user", "content": "Return JSON"}]
+                )
+                assert output.texts == [reply]
+
+    @pytest.mark.anyio
     async def test_invalid_dialect_fails_before_model_setup(
         self, tmp_path: Path
     ) -> None:
