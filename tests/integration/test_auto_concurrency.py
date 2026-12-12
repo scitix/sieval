@@ -245,3 +245,16 @@ class TestAutoConcurrency:
 
         assert result["n_errors"] > 0
         assert "'auto' needs an SGLang engine" in str(result)
+
+
+@pytest.mark.anyio
+async def test_capped_auto_survives_deferred_binding(
+    tmp_path: Path, engines: Engines, facts: KvFacts
+) -> None:
+    config = _sglang(_write(tmp_path, subject={"concurrency_limit": {"auto": 2}}))
+    assert (await _dry(config))["n_errors"] == 0
+    assert engines.events == [] and facts.asked == []
+    assert (await _run(config))["judged"]["correct"] == 3
+    (budget,) = _budgets()
+    assert isinstance(budget, AdaptiveTokenBudget)
+    assert budget.feedback and budget._sampler is None

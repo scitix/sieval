@@ -11,6 +11,8 @@ the first request, for an engine not up when its root was bound.
 AI-Generated Code - Claude Opus 5.5 (Anthropic)
 """
 
+import asyncio
+import contextvars
 import math
 from collections import deque
 from collections.abc import Awaitable, Callable
@@ -152,6 +154,7 @@ class AdaptiveTokenBudget(TokenBudget):
         probe: LoadProbe,
         interval: float = 1.0,
         busy: float = 0.95,
+        feedback: bool = False,
     ) -> None:
         super().__init__(capacity, context=context, headroom=headroom)
         if not interval > 0:
@@ -161,6 +164,10 @@ class AdaptiveTokenBudget(TokenBudget):
         self._probe = probe
         self._interval = interval
         self._busy = busy
+        self.feedback = feedback
+        self._static = capacity
+        self._queued = self._healthy = self._missing = 0
+        self._sampler: asyncio.Task[None] | None = None
         self._congested = False
         self._polling = False
         self._last_poll = -math.inf
@@ -175,6 +182,9 @@ class AdaptiveTokenBudget(TokenBudget):
         return not (self._held and self._congested) and super()._fits(tokens)
 
     async def _wait(self, admitted: anyio.Event) -> None:
+        if self.feedback:
+            await admitted.wait()
+            return
         # Every waiter may read, so reads go on when the last reader is
         # admitted; ``_last_poll`` keeps it to one read per interval.
         while not admitted.is_set():
@@ -184,15 +194,71 @@ class AdaptiveTokenBudget(TokenBudget):
             if not admitted.is_set() and due and not self._polling:
                 await self._observe()
 
+    async def _acquire(self, tokens: int) -> None:
+        if self.feedback and (self._sampler is None or self._sampler.done()):
+            # The root outlives individual samples. Never retain the first
+            # caller's request log or count probes as model attempts.
+            self._sampler = asyncio.get_running_loop().create_task(
+                self._sample(), context=contextvars.Context()
+            )
+        await super()._acquire(tokens)
+
+    async def _sample(self) -> None:
+        while self._held or self._waiters:
+            await anyio.sleep(self._interval)
+            if self._held or self._waiters:
+                await self._observe()
+
+    def _update(self, load: EngineLoad | None) -> None:
+        """Cut on sustained backlog or KV pressure. Recover slowly under demand."""
+        previous = self._capacity
+        if load is None:
+            self._healthy = self._queued = 0
+            self._missing += 1
+            if self._missing >= 3:
+                self._capacity = self._static
+        else:
+            self._missing = 0
+            self._queued = self._queued + 1 if load.waiting else 0
+            if load.token_usage >= self._busy or self._queued >= 2:
+                self._capacity = max(1, self._capacity // 2)
+                self._healthy = self._queued = 0
+            elif load.waiting or load.token_usage >= self._busy * 0.9:
+                self._healthy = 0
+            else:
+                self._healthy += 1
+                if self._healthy >= 3:
+                    self._capacity = min(
+                        self._static, self._capacity + max(1, self._static // 10)
+                    )
+                    self._healthy = 0
+        if previous != self._capacity:
+            logger.info(
+                "KV admission {} -> {} tokens, load={}, missing={}",
+                previous,
+                self._capacity,
+                load,
+                self._missing,
+            )
+        self._admit()
+
     async def _observe(self) -> None:
         self._polling = True
         try:
-            load = await self._probe()
+            load = None
+            if self.feedback:
+                with anyio.move_on_after(self._interval * 2):
+                    load = await self._probe()
+            else:
+                load = await self._probe()
         except Exception:  # a failed read must not fail a request
             load = None
         finally:
             self._polling = False
             self._last_poll = anyio.current_time()
+        if self.feedback:
+            self._update(load)
+            return
         congested = load is not None and (
             load.waiting > 0 or load.token_usage >= self._busy
         )
@@ -203,6 +269,10 @@ class AdaptiveTokenBudget(TokenBudget):
 
     async def aclose(self) -> None:
         """Close the probe; log how often the engine held requests back."""
+        if self._sampler is not None:
+            self._sampler.cancel()
+            await asyncio.gather(self._sampler, return_exceptions=True)
+            self._sampler = None
         if self.held_back:
             logger.info(
                 "KV admission: the engine turned congested {} time(s)", self.held_back
