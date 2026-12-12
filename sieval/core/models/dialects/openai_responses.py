@@ -72,6 +72,8 @@ from sieval.core.models.ir import (
 )
 from sieval.core.types import JSONValue
 
+from ._streaming import StreamSlice, closing_stream
+
 _OPENAI_REASONING_EFFORTS = frozenset(
     {"none", "minimal", "low", "medium", "high", "xhigh", "max"}
 )
@@ -2047,7 +2049,9 @@ class OpenAIResponsesDialect:
             "response.incomplete": "incomplete",
             "response.failed": "failed",
         }
+        slice_budget = StreamSlice()
         async for event in stream:
+            await slice_budget.check()
             event_type = _get(event, "type")
             if event_type == "error":
                 message = _get(event, "message")
@@ -2088,7 +2092,8 @@ class OpenAIResponsesDialect:
         body, stream, execution_context = _execution_context(prepared, context)
         raw = await self._client.responses.create(**body)
         if stream:
-            return await self._lift_stream(raw, execution_context)
+            async with closing_stream(raw):
+                return await self._lift_stream(raw, execution_context)
         return self._lift(raw, execution_context)
 
     async def arun(self, req: Request) -> Response:
