@@ -181,6 +181,9 @@ _ParamValue = str | int | float | bool
 _PR1_REQUEST_VERIFIERS = {
     "input_scoring": "validate_response_channel",
     "sampled_logprobs": "validate_response_channel",
+    # Dialects parse requested JSON before exposing this response channel.
+    # Keep unknown endpoints guarded instead of refusing JSON mode at setup.
+    "structured_output": "validate_response_channel",
     "top_logprobs": "validate_response_channel",
 }
 
@@ -798,8 +801,8 @@ class _PR1CompatibilityServingReconciler:
     """Keep existing scoring paths behind their named response guards.
 
     PR #1 does not claim model support from a dialect descriptor.  In the
-    absence of an authoritative #27/#59 profile, the three scoring capabilities
-    that already have response validators remain UNKNOWN and are admitted only
+    absence of an authoritative #27/#59 profile, capabilities with existing
+    response validators remain UNKNOWN and are admitted only
     with an immutable per-request check.  #47 replaces this compatibility row
     with engine/fact-specific setup outcomes.
     """
