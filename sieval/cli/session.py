@@ -865,6 +865,11 @@ class _PR1CompatibilityServingReconciler:
                 )
                 continue
             verifier = _PR1_REQUEST_VERIFIERS.get(requirement.capability)
+            if (
+                requirement.capability == "reasoning"
+                and requirement.verifier == "verify_responses_reasoning"
+            ):
+                verifier = requirement.verifier
             if verifier is None or requirement.verifier not in (None, verifier):
                 continue
             outcomes[requirement.capability] = CannotVerify(
@@ -2940,6 +2945,13 @@ class EvalSession:
             )
             for capability, verifier in _PR1_REQUEST_VERIFIERS.items()
         }
+        if binding.dialect_id == "openai_responses":
+            entries["reasoning"] = ModelCapabilityEntry(
+                ModelCapabilityStatus.UNKNOWN,
+                source="responses-terminal-echo",
+                reason="Check effort and summary on the terminal response",
+                verifier="verify_responses_reasoning",
+            )
         return ModelCapabilityProfile(entries, authoritative=False)
 
     def _declarations_for_binding(
