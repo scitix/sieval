@@ -58,6 +58,7 @@ from sieval.core.models.ir import (
 )
 from sieval.core.types import JSONValue
 
+from ._streaming import StreamSlice, closing_stream
 from ._usage import usage_stats
 
 _PREFILL_UNSUPPORTED_REASON = (
@@ -561,7 +562,8 @@ class OpenAICompletionsDialect:
         )
         raw = await self._client.completions.create(**body)
         if stream:
-            return await self._lift_stream(raw, context, request_params)
+            async with closing_stream(raw):
+                return await self._lift_stream(raw, context, request_params)
         return self._lift(raw, context, request_params)
 
     async def arun(self, req: Request) -> Response:
@@ -611,7 +613,9 @@ class OpenAICompletionsDialect:
             request_params=request_params,
         )
         usage: UsageStats | None = None
+        slice_budget = StreamSlice()
         async for chunk in stream:
+            await slice_budget.check()
             accumulator.capture_metadata(chunk)
             accumulator.capture_choices(getattr(chunk, "choices", ()))
             raw_usage = getattr(chunk, "usage", None)

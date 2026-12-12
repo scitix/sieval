@@ -3182,3 +3182,33 @@ class TestRequestLogWiring:
 
         assert runner._request_log is None
         assert not (runner.root_dir / "requests.jsonl").exists()
+
+
+@pytest.mark.anyio
+async def test_slow_feedback_bounds_new_inference(tmp_path):
+    entered = []
+    release = anyio.Event()
+    blocked = anyio.Event()
+
+    class Slow(MockTask):
+        async def infer(self, pre, ctx):
+            entered.append(ctx.sample_id)
+            return await super().infer(pre, ctx)
+
+        async def feedback(self, post, ctx):
+            blocked.set()
+            await release.wait()
+            return await super().feedback(post, ctx)
+
+    task = Slow(
+        dataset=MockDataset(), model=MockChatModel(answers=DEFAULT_ANSWERS), name="slow"
+    )
+    runner = TaskRunner(task, make_config(tmp_path, concurrency_limit=2))
+    runner._stream_buffer_capacity = 1
+    async with anyio.create_task_group() as group:
+        group.start_soon(runner.arun)
+        await blocked.wait()
+        await anyio.wait_all_tasks_blocked()
+        assert len(entered) == 1
+        release.set()
+    assert len(entered) == 3
