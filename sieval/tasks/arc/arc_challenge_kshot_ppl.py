@@ -18,11 +18,8 @@ per-option context is identical within a sample, its log-prob cancels in the
 argmax, so summing the echoed INPUT tokens (excluding the trailing generated
 token — see ``echoed_logprob``) is exact for EM.
 
-Scored via SGLang's native ``/generate`` input logprobs
-(``dialect: sglang_native``). The
-sglang server MUST be launched with ``--disable-radix-cache``: on a prefix-cache
-hit sglang drops logprobs for cached positions, and the model fails loud rather
-than score a truncated echoed sequence.
+Input scoring requires every prompt position. The serving plan isolates
+incompatible cache policies, and the dialect checks the returned span.
 
 Comparison target — the SEPARATION regime (arXiv 2412.17758), NOT the
 options/letter regime: Qwen2.5-72B-Base ARC-Challenge 25-shot ≈ 72.4 (Qwen2.5
@@ -88,10 +85,8 @@ N_SHOT = 25
             "UNCONDITIONALLY (Brown et al. 2020) as logP(opt|context) - "
             "logP(opt|'Answer:'), argmax = prediction. This is the ppl "
             "protocol (one inference per option; full answer text), not the "
-            "single-letter clp method. Requires the sglang server launched "
-            "with --disable-radix-cache and the model configured with "
-            "dialect: sglang_native (which fails loud on a cache hit "
-            "that truncates echoed logprobs). Comparison target — the "
+            "single-letter clp method. Requires complete input scores. "
+            "Comparison target — the "
             "SEPARATION regime (arXiv 2412.17758): Qwen2.5-72B-Base "
             "ARC-Challenge 25-shot ≈ 72.4 (Qwen2.5 report). The 94.5 "
             "options/letter figure is the clp sibling, not this task."

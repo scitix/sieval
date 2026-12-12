@@ -19,8 +19,7 @@ reference and pinned by tests.
 Scoring requires all of A/B/C/D in the returned top-k and raises otherwise, so a
 too-small top-k surfaces as a sample failure rather than a best-of-present
 guess. Faithful reproduction needs a top-k that always includes the four option
-letters, so ``DEFAULT_LOGPROBS`` defaults to 100 (SGLang serves 100 by default;
-on vLLM start with ``--max-logprobs 100``, whose default of 20 can drop them).
+letters, so the declared top-k defaults to 100.
 
 Target: 85.0 — Qwen2.5-72B Base, MMLU 5-shot, from the DeepSeek-V3 report
 Table 6 (base-model comparison). Cross-check only: that table is scored under
@@ -72,8 +71,7 @@ from sieval.datasets import MMLUDatasetSample
 
 CHOICES = ("A", "B", "C", "D")
 DEFAULT_N_SHOT = 5
-# Must be large enough that all of A/B/C/D land in the returned top-k. SGLang
-# serves 100 by default; vLLM needs `--max-logprobs 100` (its default is 20).
+# Cover all four option tokens.
 DEFAULT_LOGPROBS = 100
 
 
@@ -113,8 +111,7 @@ def _format_example(sample: MMLUDatasetSample, *, include_answer: bool) -> str:
             "reference softmax over the restricted letter logits (OpenCompass "
             "clp). Few-shot = first n_shot dev examples per subject in dataset "
             "order. Requires all of A/B/C/D in the top-k and fails the sample "
-            "otherwise (default logprobs=100; vLLM needs --max-logprobs 100, "
-            "default 20; SGLang serves 100). Micro-average score over the "
+            "otherwise (default logprobs=100). Micro-average score over the "
             "finalized set (infra failures reported separately, not scored "
             "wrong) + per-category via subject2category, matching evaluate_flan "
             "weighted_acc and the CLP siblings cmmlu/mmmlu. No client-side "

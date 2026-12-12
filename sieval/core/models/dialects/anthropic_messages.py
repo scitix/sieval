@@ -32,6 +32,7 @@ from sieval.core.models.capabilities import (
     Unsupported,
 )
 from sieval.core.models.connection_factory import AsyncHTTPJSONConnection
+from sieval.core.models.constraints import ANTHROPIC_MAX
 from sieval.core.models.deployment import BINDING_RESOURCE_KEYS
 from sieval.core.models.dialect import (
     DialectError,
@@ -1917,7 +1918,7 @@ class AnthropicMessagesDialect:
         audit.require_matches_request(req)
         del plan
         if req.sampling.max_tokens is None:
-            raise DialectError("Anthropic Messages requires sampling.max_tokens")
+            raise DialectError(f"Anthropic Messages requires {ANTHROPIC_MAX.field}")
         input_rejection = (
             _message_rejection(req.input) if isinstance(req.input, ChatInput) else None
         )
@@ -2147,7 +2148,7 @@ class AnthropicMessagesDialect:
         if not isinstance(req.input, ChatInput):
             raise DialectError("anthropic_messages requires ChatInput")
         if req.sampling.max_tokens is None:
-            raise DialectError("Anthropic Messages requires sampling.max_tokens")
+            raise DialectError(f"Anthropic Messages requires {ANTHROPIC_MAX.field}")
 
         active_paths = frozenset(audit.active_paths)
 

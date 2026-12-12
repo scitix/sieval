@@ -1024,7 +1024,9 @@ class TestScoringHeadroomInServingGroups:
     ) -> None:
         """The headroom changes no output, so it does not split the group."""
         checkpoint = _checkpoint(tmp_path)
-        plan = _plan(checkpoint=checkpoint, mem_fraction_static=0.87)
+        plan = _plan(
+            checkpoint=checkpoint, disable_radix_cache=True, mem_fraction_static=0.87
+        )
 
         (group,) = plan_serving_groups(self._config(checkpoint), {"m": plan}, H100_MIB)
 
@@ -1038,7 +1040,9 @@ class TestScoringHeadroomInServingGroups:
 
     def test_generation_alone_keeps_the_recipe(self, tmp_path: Path) -> None:
         checkpoint = _checkpoint(tmp_path)
-        plan = _plan(checkpoint=checkpoint, mem_fraction_static=0.87)
+        plan = _plan(
+            checkpoint=checkpoint, disable_radix_cache=True, mem_fraction_static=0.87
+        )
         config = _config({"gen": _gen(1024)}, model={"path": checkpoint})
 
         (group,) = plan_serving_groups(config, {"m": plan}, H100_MIB)
@@ -1048,7 +1052,9 @@ class TestScoringHeadroomInServingGroups:
 
     def test_overrides_in_the_config_win(self, tmp_path: Path) -> None:
         checkpoint = _checkpoint(tmp_path)
-        plan = _plan(checkpoint=checkpoint, mem_fraction_static=0.85)
+        plan = _plan(
+            checkpoint=checkpoint, disable_radix_cache=True, mem_fraction_static=0.85
+        )
         config = self._config(
             checkpoint, infer={"overrides": {"mem-fraction-static": 0.85}}
         )
@@ -1060,7 +1066,9 @@ class TestScoringHeadroomInServingGroups:
 
     def test_a_scaled_group_sizes_its_own_headroom(self, tmp_path: Path) -> None:
         checkpoint = _checkpoint(tmp_path)
-        plan = _plan(checkpoint=checkpoint, mem_fraction_static=0.87)
+        plan = _plan(
+            checkpoint=checkpoint, disable_radix_cache=True, mem_fraction_static=0.87
+        )
         config = _config(
             {"gen": _gen(1024), "long_ppl": {"class": SCORING, "min_context": 60000}},
             model={
@@ -1082,7 +1090,9 @@ class TestScoringHeadroomInServingGroups:
         self, tmp_path: Path
     ) -> None:
         checkpoint = _checkpoint(tmp_path)
-        plan = _plan(checkpoint=checkpoint, mem_fraction_static=0.87)
+        plan = _plan(
+            checkpoint=checkpoint, disable_radix_cache=True, mem_fraction_static=0.87
+        )
         config = _config(
             {"ppl": {"class": SCORING, "min_context": 1500}},
             model={"path": checkpoint},
@@ -1099,7 +1109,9 @@ class TestScoringHeadroomInServingGroups:
         """Scoring calls send their own max_tokens, so a generation one the
         model's args set leaves the prompt the whole window."""
         checkpoint = _checkpoint(tmp_path)
-        plan = _plan(checkpoint=checkpoint, mem_fraction_static=0.87)
+        plan = _plan(
+            checkpoint=checkpoint, disable_radix_cache=True, mem_fraction_static=0.87
+        )
         args = {} if max_tokens is None else {"max_tokens": max_tokens}
         config = _config(
             {"ppl": {"class": SCORING}, "gen": {}},
@@ -1114,7 +1126,9 @@ class TestScoringHeadroomInServingGroups:
         self, tmp_path: Path
     ) -> None:
         checkpoint = _checkpoint(tmp_path)
-        plan = _plan(checkpoint=checkpoint, mem_fraction_static=0.87)
+        plan = _plan(
+            checkpoint=checkpoint, disable_radix_cache=True, mem_fraction_static=0.87
+        )
 
         (group,) = plan_serving_groups(self._config(checkpoint), {"m": plan})
 

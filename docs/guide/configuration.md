@@ -643,9 +643,15 @@ An unknown mode, or `--mode` without `--dry-run`, exits 2.
   `infer_plans.yaml` would record it, each process the launch starts (`argv`,
   and `env` and `cwd` when set), and `needs_inference`, whether this run starts
   its engine. `gpu` is what the plans were resolved for.
-- `serving` has one entry per serving group (`default`, or `<model>@<max>`):
-  its `tasks`, their served windows, the `engines` it launches and whether any
-  starts. The `serving` check fails on a window shortfall and warns on a
+- `plan` appears after a successful dry run. Version 1 includes the engine
+  roots for each task, context choices, declared bounds, launch constraints,
+  remaining inference and grading counts, stage identities, diagnostics and
+  checks that need a running instance. A missing identity is unknown. Only
+  the runner decides whether to reuse samples.
+- `serving` has one entry per serving group. A group can be `default`,
+  `<model>@<max>`, or a separate input-scoring group.
+  Each lists its `tasks`, their served windows, the `engines` it launches and whether any
+  start. The `serving` check fails on a window shortfall and warns on a
   `max_tokens` task left under 4096 tokens of prompt room (an endpoint's
   warning goes to `capability_reconcile`). A task that declares an output
   budget gets no such warning; its group's `budgets` (an endpoint's: the
@@ -712,6 +718,51 @@ Otherwise planning sets the session up as the run does: it builds every model
 client and calls each task's `setup()`, writing nothing under the result
 directory. A sample that `feedback` sends to another iteration after a rerun
 from `feedback` is not counted, since the plan cannot know it.
+
+#### Binding a CPU plan
+
+Keep the expected `plan.input_digest` outside the artifact, then call
+`sieval.cli.cpu_plan.verify_plan(plan, facts, expected_digest=expected)`
+before scheduling work against the prepared engines. Key facts by group
+and model root. Supply measured values for every required field listed in
+`pending_checks`. Missing facts, contradictory facts, unsupported versions
+and modified plans fail verification. A measured logprob ceiling may exceed
+the requested minimum. A cache hit must also match the immutable image,
+bundle and checkpoint revisions. Programmatic callers can include those
+digests in the `artifacts` argument to `cpu_plan`.
+
+A task can specify `token_budget` next to `model`. For example, combining
+`max_new_tokens: 8192` and `max_total_tokens: 32768` leaves 2768 tokens when the
+rendered prompt uses 30000 and the served window is at least 32768.
+Limits apply independently to each candidate. The total requires a reliable
+count. Raw request limits are exact and conflict with this policy. Reasoning
+effort has no numeric conversion. An explicit thinking budget must leave room
+for generation.
+
+#### Scoring readiness
+
+On SGLang and vLLM, input scoring requires complete prompt positions. Managed
+launches isolate scoring in `<model>@input-scoring` when another task needs
+the original cache policy. A scaled group uses `<model>@<max>@input-scoring`.
+A compatible cache-off plan stays shared. A pinned conflict fails planning.
+For vLLM, the requested logprob breadth comes from the tasks. A larger explicit
+limit is preserved.
+
+A dry run sends no scoring requests. Execution checks the bound instance
+before samples. When instance facts are missing, input scoring can send two
+identical one-token requests. A vLLM breadth check can send one additional
+one-token request. These calls may be billed on remote endpoints. Unlaunched
+roots receive none. The dialect still validates each returned span. SiEval
+retains its prelaunch refusal for SGLang input scoring over OpenAI Completions.
+Use the native dialect for that engine.
+
+The probes in `sieval.cli.scoring` can also be run directly on a bound model.
+Compare `sglang_radix_truncation` on fresh engines with and without caching.
+Repeat `vllm_max_logprobs_default` at the requested width on the original and
+explicitly sized instance. A successful call demonstrates a lower bound.
+Record `scoring_evidence` with `probe_record` and supply the immutable image
+digest and actual launch parameters. Evidence includes engine version and
+deployment identity. Rerun probes when any of these change.
 
 ### Exit codes
 

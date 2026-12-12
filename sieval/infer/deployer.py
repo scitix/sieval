@@ -853,7 +853,11 @@ async def kv_facts(backend: str, endpoint: str) -> ServingFacts:
     )
     if capacity is None or context is None:
         return ServingFacts()
+    disabled = info.get("disable_radix_cache")
+    version = info.get("version")
     return ServingFacts(
+        engine_version=version if isinstance(version, str) else None,
+        prefix_cache_enabled=not disabled if isinstance(disabled, bool) else None,
         kv_capacity_tokens=capacity,
         context_tokens=context,
         replicas=_positive(info.get("dp_size")) or 1,

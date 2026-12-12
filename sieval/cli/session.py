@@ -5513,7 +5513,7 @@ class EvalSession:
 
         return TaskRunnerConfig(**cfg_dict)
 
-    async def _prepare_execution(self) -> None:
+    async def _prepare_execution(self, *, verify_instances: bool = True) -> None:
         """Asynchronous preparation pipeline."""
         logger.info("Loading config from: {}", self.config_path)
 
@@ -5530,6 +5530,21 @@ class EvalSession:
         # event loop otherwise.
         await run_sync(self._setup_models)
         await run_sync(self._check_over_subscription)
+        if verify_instances:
+            from sieval.cli.scoring import verify_scoring
+
+            evidence = await verify_scoring(
+                self.config,
+                self.models,
+                {
+                    t
+                    for t in self._get_named_config_map("tasks")
+                    if self._serving.runs(t)
+                },
+                unlaunched=self._unlaunched_roots,
+            )
+            if evidence:
+                logger.info("Scoring readiness: {}", evidence)
         await run_sync(self._setup_datasets)
         await run_sync(self._setup_tasks)
 
@@ -5756,7 +5771,7 @@ class EvalSession:
                 )
             if self.mode.services == "check":
                 async with checked_services_for(self._required_services) as endpoints:
-                    await self._prepare_execution()
+                    await self._prepare_execution(verify_instances=False)
                     if self.runner is None:
                         raise RuntimeError("Runner not initialized")
                     plans = await self.runner.plan_run(unstarted=endpoints)
@@ -5776,7 +5791,7 @@ class EvalSession:
             async with vendored_services_for(
                 self._required_services, result_dir=lambda: None
             ) as started:
-                await self._prepare_execution()
+                await self._prepare_execution(verify_instances=False)
                 if self.runner is None:
                     raise RuntimeError("Runner not initialized")
                 for name in started:
@@ -5949,6 +5964,13 @@ async def aplan_session(
         if record is not None:
             if session.runner is not None:
                 record.stage_identities.update(session.runner.planned_identities())
+                record.dialects.update(
+                    {
+                        name: model.dialect_id
+                        for name, model in session.models.items()
+                        if isinstance(model, Model)
+                    }
+                )
             record.merge(session.record)
     return session.task_models(), plans
 

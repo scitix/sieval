@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Input scoring gets an isolated cache-off launch when needed. vLLM plans
+  respect declared logprob breadth. Runtime readiness checks can send small
+  scoring probes before evaluation when instance facts are missing.
+
 - Successful `sieval run --dry-run` reports a versioned CPU plan for external
   schedulers. It includes the runner's actual stage identities, remaining work,
   root bindings, context decisions and outstanding runtime checks.

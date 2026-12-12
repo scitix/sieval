@@ -40,7 +40,6 @@ DEFAULT_FEWSHOT_SEED = 1234
 ARC_UNCOND_CONTEXT = "Answer:"
 
 # clp top-k: must be large enough that every option letter is in top_logprobs.
-# SGLang serves 100 by default; on vLLM start with --max-logprobs 100.
 DEFAULT_CLP_LOGPROBS = 100
 
 

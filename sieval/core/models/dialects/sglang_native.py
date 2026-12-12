@@ -33,6 +33,7 @@ from sieval.core.models.capabilities import (
     Unsupported,
 )
 from sieval.core.models.connection_factory import AsyncHTTPJSONConnection
+from sieval.core.models.constraints import NATIVE_MIN
 from sieval.core.models.dialect import (
     DialectError,
     Guarantee,
@@ -551,9 +552,11 @@ class SglangNativeDialect:
         # rather than the default 128).  Set first to keep the retired
         # transport's key order, and so the recorded request_params bytes.
         if max_tokens is None and scoring.input_scoring:
-            sampling["max_new_tokens"] = 1
+            sampling["max_new_tokens"] = NATIVE_MIN.minimum
         elif max_tokens is not None:
-            sampling["max_new_tokens"] = 1 if scores and max_tokens == 0 else max_tokens
+            sampling["max_new_tokens"] = (
+                NATIVE_MIN.minimum if scores and max_tokens == 0 else max_tokens
+            )
         if max_tokens is not None:
             consume(
                 "sampling.max_tokens",

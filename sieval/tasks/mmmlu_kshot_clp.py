@@ -46,8 +46,7 @@ Infra requirement: the serving backend must return a top-k large enough to
 include all of ``" A"``/``" B"``/``" C"``/``" D"``.  Unlike the CMMLU sibling
 (which fails loud), a missing option is filled with ``-100`` *silently* (per
 Hendrycks ``evaluate.py``), so a too-small server top-k depresses the score with
-no error.  ``logprobs`` defaults to 100; SGLang serves 100 out of the box, but
-on vLLM start the server with ``--max-logprobs 100`` (its default is 20).
+no error. The declared top-k defaults to 100.
 
 AI-Generated Code - GPT-5-Codex (OpenAI)
 """
@@ -179,8 +178,7 @@ def _add_metric(
             "tokens ' A'/' B'/' C'/' D' (a missing option is filled with -100 "
             "per Hendrycks, not failed loudly; empirically ~0.009% of samples). "
             "Because the -100 fill is silent, faithful reproduction needs a "
-            "server top-k that returns all four option tokens: SGLang serves 100 "
-            "by default; on vLLM start with --max-logprobs 100 (default 20). "
+            "server top-k covering all four option tokens (default 100). "
             "Validated on Qwen2.5-72B (sglang): full 14-locale 5-shot = 76.13, "
             "zh_cn = 82.43. Those runs used the pre-rename PPL/base_gen "
             "packaging at an out-of-tree SHA; the scoring mechanism (single "

@@ -515,7 +515,14 @@ def _serving_groups(
             }
         else:
             for name, plan in group.plans.items():
-                entries[name] = entry(name, plan, scaled=True)
+                entries[name] = entry(
+                    name,
+                    plan,
+                    scaled=any(
+                        w.method in ("scaling", "extrapolate")
+                        for w in group.windows.values()
+                    ),
+                )
                 names[name] = group.key
                 recipes[name] = plan_dicts[name]
         out.append(
@@ -1120,6 +1127,7 @@ async def _run_dry_run(
             [g.group for g in groups],
             roles=staged.roles if staged else {},
             identities=record.stage_identities,
+            dialects=record.dialects,
             launches=launches_by_group,
             artifacts={g.key: digest(g.plan_dicts) for g in groups},
             work={

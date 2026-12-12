@@ -8,8 +8,7 @@ LETTER. Scoring reads the first output token's ``top_logprobs`` in ONE
 inference and argmaxes over the option-letter log-probs — the ``clp`` protocol,
 mirroring ``cmmlu_kshot_base_gen``. Scoring requires every option letter to be
 present in the top-k and fails the sample otherwise, so partial coverage is
-loud rather than a best-of-present guess (default ``logprobs=100``; SGLang
-serves 100 by default, on vLLM start with ``--max-logprobs 100``).
+loud. The declared top-k defaults to 100.
 
 This is the base-model options-format counterpart to the ``ppl`` separation task
 (``arc_challenge_kshot_ppl``, which scores full option text). DeepSeek switched
@@ -79,8 +78,7 @@ N_SHOT = 25
             "option letter, scored by one-call next-token top_logprobs argmax "
             "(the clp protocol; mirrors cmmlu_kshot_base_gen). Requires all "
             "option letters in the top-k and fails the sample otherwise "
-            "(default logprobs=100; SGLang serves 100, on vLLM use "
-            "--max-logprobs 100). Comparison target: Qwen2.5-72B-Base "
+            "(default logprobs=100). Comparison target: Qwen2.5-72B-Base "
             "ARC-Challenge 25-shot EM = 94.5, from the DeepSeek-V3 report's "
             "Table 3 (Qwen2.5-72B-Base column; DeepSeek switched separation->"
             "options after V1, and the ppl sibling reproduces the separation "

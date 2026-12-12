@@ -53,9 +53,8 @@ Deviations from lm-eval-harness:
 Repro decoding: deterministic log-prob scoring — ``alogprobs`` uses
 ``temperature=0`` and ``echo=True``; no sampling params apply.
 
-When served by SGLang, configure the model with ``dialect: sglang_native`` and
-launch it with ``--disable-radix-cache``. SGLang's OpenAI Completions endpoint
-rejects the ``echo=True`` plus ``logprobs`` request required by this task.
+The planner checks input-scoring requirements separately from ordinary
+generation. The selected dialect must return all scored positions.
 
 AI-Generated Code - Claude Opus 4.8 (Anthropic)
 """

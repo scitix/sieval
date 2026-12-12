@@ -16,9 +16,7 @@ validated Qwen2.5-72B 5-shot run with ``logprobs=100``, all 11,582 samples
 had the full A/B/C/D set.
 
 Infra requirement for faithful reproduction: the serving backend must return a
-top-k large enough to always include A/B/C/D. SGLang serves ``logprobs=100`` out
-of the box; on vLLM start the server with ``--max-logprobs 100`` (its default is
-20, which can drop option tokens). ``DEFAULT_LOGPROBS`` is set to 100 to match.
+top-k large enough to cover A/B/C/D. The task requests 100 by default.
 
 Option matching is by the *stripped token string* (e.g. ``" A"`` → ``"A"``),
 since the OpenAI-compatible API exposes token text rather than the fixed token
@@ -83,7 +81,7 @@ SUBJECT_COUNT_FIELD = "n_subjects"
 CHOICES = ("A", "B", "C", "D")
 DEFAULT_N_SHOT = 5
 # Must be large enough that all of A/B/C/D land in the returned top-k. The
-# validated run used 100; vLLM needs `--max-logprobs 100` (default 20).
+# validated run used 100.
 DEFAULT_LOGPROBS = 100
 
 CMMLU_SUBJECT_DISPLAY_NAMES = {
@@ -283,8 +281,7 @@ CMMLU_CATEGORY_SUBJECTS = {
             "while all four option tokens are in top-k). Scoring requires all "
             "of A/B/C/D in the top-k and fails the sample otherwise, so partial "
             "coverage is loud; faithful reproduction needs a top-k that always "
-            "includes them (default logprobs=100; on vLLM start with "
-            "--max-logprobs 100, default 20; SGLang serves 100 by default). The "
+            "includes them (default logprobs=100). The "
             "validated Qwen2.5-72B 5-shot run with logprobs=100 had the full "
             "A/B/C/D set across all 11,582 samples. Runner failures are reported "
             "separately and excluded from the score denominator. Target: 89.5 "
