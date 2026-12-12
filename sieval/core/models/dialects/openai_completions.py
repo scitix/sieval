@@ -27,6 +27,7 @@ from sieval.core.models.capabilities import (
     Supported,
     Unsupported,
 )
+from sieval.core.models.constraints import ECHO
 from sieval.core.models.deployment import BINDING_RESOURCE_KEYS
 from sieval.core.models.dialect import (
     DialectError,
@@ -473,7 +474,7 @@ class OpenAICompletionsDialect:
 
         scoring = req.scoring
         if scoring.input_scoring:
-            body["echo"] = True
+            body[ECHO.field] = ECHO.value
         # ``top_logprobs`` is claimed against ``body.logprobs`` below, so emit
         # the field whenever any of the three leaves needs it.  Its arm is
         # unreachable through ``validate_request_invariants``, which requires

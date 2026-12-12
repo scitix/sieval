@@ -5732,6 +5732,19 @@ class EvalSession:
                 await self._prepare_execution()
                 if self.runner is None:
                     raise RuntimeError("Runner not initialized")
+                from sieval.cli.scoring import verify_scoring
+
+                evidence = await verify_scoring(
+                    self.config,
+                    self.models,
+                    {
+                        t
+                        for t in self._get_named_config_map("tasks")
+                        if self._serving.runs(t)
+                    },
+                )
+                if evidence:
+                    logger.info("Scoring readiness: {}", evidence)
                 return await self.runner.arun()
         finally:
             await self._close_owned_model_resources()

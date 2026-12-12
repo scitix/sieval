@@ -17,6 +17,7 @@ from sieval.cli.resolution import (
     validate_named_config_map,
 )
 from sieval.core.models.budget import COUNTING_ENGINES, OutputBudget, TokenBudgetPolicy
+from sieval.core.models.constraints import BREADTH, CACHE
 from sieval.core.runners.barriers import BarrierHook
 from sieval.core.tasks.run_meta import NUMERICS_PARAMS
 from sieval.core.types import JSONValue
@@ -553,6 +554,46 @@ def _short_of_room(need: ContextNeed, window: int) -> bool:
     return need.source == "max_tokens" and window - need.tokens < PROMPT_HEADROOM
 
 
+def _scoring_plan(
+    root: str,
+    plan: DeploymentPlan,
+    model: Mapping[str, Any],
+    *,
+    score: bool,
+    breadth: int,
+) -> DeploymentPlan:
+    """Bind only the requested capabilities. A pinned conflict is a refusal."""
+    engine = plan.backend
+    infer = model.get("infer") or {}
+    raw = infer.get("overrides") or {}
+    pinned = {k.replace("-", "_"): v for k, v in raw.items()}
+    rule = CACHE.get(engine)
+    assignments = []
+    for assignment in plan.assignments:
+        params = dict(assignment.engine_params)
+        if score and rule:
+            if pinned.get(rule.disable, True) is not True or (
+                engine == "vllm"
+                and pinned.get("enable_prefix_caching", False) is not False
+            ):
+                raise ServingShortfallError(f"{root}: {rule.id}: {rule.remedy}")
+            if engine == "vllm":
+                params.pop("enable_prefix_caching", None)
+            params[rule.disable] = True
+        if engine == BREADTH.scope and breadth:
+            limit = pinned.get(BREADTH.option, params.get(BREADTH.option))
+            if limit is not None and type(limit) is not int:
+                raise ServingShortfallError(f"{root}: {BREADTH.id}: invalid limit")
+            if limit is None or (limit != -1 and limit < breadth):
+                if BREADTH.option in pinned:
+                    raise ServingShortfallError(
+                        f"{root}: {BREADTH.id}: {BREADTH.remedy} ({breadth})"
+                    )
+                params[BREADTH.option] = breadth
+        assignments.append(dataclasses.replace(assignment, engine_params=params))
+    return dataclasses.replace(plan, assignments=tuple(assignments))
+
+
 def plan_serving_groups(
     config: Mapping[str, Any],
     base_plans: Mapping[str, DeploymentPlan],
@@ -602,6 +643,48 @@ def plan_serving_groups(
     scaled_groups: list[ServingGroup] = []
     shortfalls: list[str] = []
     launched: set[str] = set()
+
+    def bind(root: str, plan: DeploymentPlan, tasks: list[str]) -> DeploymentPlan:
+        width = max((candidates[t][1].min_top_logprobs or 0 for t in tasks), default=0)
+        return _scoring_plan(
+            root,
+            plan,
+            models.get(root, {}),
+            score=any(t in scoring for t in tasks),
+            breadth=width,
+        )
+
+    def partition(
+        root: str, plan: DeploymentPlan, tasks: list[str], window: ServedWindow
+    ) -> list[str]:
+        # Partition inside each window, before scoring headroom. Otherwise
+        # the generation group still pays the scoring group's memory cost.
+        scored = [t for t in tasks if t in scoring]
+        rule = CACHE.get(plan.backend)
+        if (
+            not rule
+            or not scored
+            or len(scored) == len(tasks)
+            or all(a.engine_params.get(rule.disable) is True for a in plan.assignments)
+        ):
+            return tasks
+        key = (
+            root if window.group == DEFAULT_GROUP else window.group
+        ) + "@input-scoring"
+        scoped, room = with_headroom(root, bind(root, plan, scored), scored)
+        served_at = dataclasses.replace(window, group=key)
+        scaled_groups.append(
+            ServingGroup(
+                key,
+                {root: scoped},
+                tuple(scored),
+                dict.fromkeys(scored, served_at),
+                frozenset({root}),
+                {root: room} if room else {},
+            )
+        )
+        return [t for t in tasks if t not in scoring]
+
     for root, plan in base_plans.items():
         context = parse_model_context(root, models.get(root, {}))
         native = context.native or _checkpoint_window(plan.checkpoint)
@@ -667,12 +750,6 @@ def plan_serving_groups(
             default_plan = with_window(plan, native, {})
         default_window = served_window(default_plan, native)
         stays = [task for task in served[root] if task not in scaled]
-        default_plan, headroom = with_headroom(root, default_plan, stays)
-        default_plans[root] = default_plan
-        if headroom is not None:
-            default_headroom[root] = headroom
-        if stays or not scaled:
-            launched.add(root)
         stay_served = ServedWindow(
             DEFAULT_GROUP,
             default_window,
@@ -680,20 +757,31 @@ def plan_serving_groups(
             native,
             context.max,
         )
+        stays = partition(root, default_plan, stays, stay_served)
+        default_plan, headroom = with_headroom(
+            root, bind(root, default_plan, stays), stays
+        )
+        default_plans[root] = default_plan
+        if headroom is not None:
+            default_headroom[root] = headroom
+        if stays or not scaled:
+            launched.add(root)
         for task_name in stays:
             windows[task_name] = stay_served
         if scaled:
             assert context.max is not None  # scaled only after fits(need, max)
             key = f"{root}@{context.max}"
-            scaled_plan, headroom = with_headroom(
-                root, with_window(plan, context.max, context.scaling), scaled
-            )
             scaled_served = ServedWindow(
                 key,
                 context.max,
                 "extrapolate" if context.extrapolate else "scaling",
                 native,
                 context.max,
+            )
+            resized = with_window(plan, context.max, context.scaling)
+            scaled = partition(root, resized, scaled, scaled_served)
+            scaled_plan, headroom = with_headroom(
+                root, bind(root, resized, scaled), scaled
             )
             scaled_groups.append(
                 ServingGroup(

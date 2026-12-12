@@ -8,6 +8,7 @@ from typing import Any
 
 from sieval.cli.resolution import config_task_candidates
 from sieval.cli.serving import ServingGroup, task_context_needs
+from sieval.core.models.constraints import BREADTH, CACHE
 from sieval.core.tasks.run_meta import RESULT_SCHEMA_VERSION, digest
 
 PLAN_VERSION = 1
@@ -62,6 +63,7 @@ def cpu_plan(
     for group in groups:
         tasks: dict[str, Any] = {}
         roots: dict[str, Any] = {}
+        constraints: list[dict[str, Any]] = []
         for name in sorted(group.tasks):
             root = candidates[name][0] if name in candidates else None
             need = needs.get(name)
@@ -102,6 +104,34 @@ def cpu_plan(
                     },
                 )
                 if key == root:
+                    engine = expected["engine"]
+                    req = candidates[name][1]
+                    if engine in CACHE and req.input_scoring:
+                        rule = CACHE[engine]
+                        expected["prefix_cache_enabled"] = False
+                        constraints.append(
+                            {
+                                "id": rule.id,
+                                "source": rule.source,
+                                "task": name,
+                                "root": root,
+                                "params": {rule.disable: True},
+                            }
+                        )
+                    if engine == BREADTH.scope and req.min_top_logprobs:
+                        width = req.min_top_logprobs
+                        expected["max_top_logprobs"] = max(
+                            width, expected.get("max_top_logprobs", 0)
+                        )
+                        constraints.append(
+                            {
+                                "id": BREADTH.id,
+                                "source": BREADTH.source,
+                                "task": name,
+                                "root": root,
+                                "params": {BREADTH.option: width},
+                            }
+                        )
                     if window:
                         expected["window"] = window.window
                         expected["native"] = window.native
@@ -123,6 +153,7 @@ def cpu_plan(
         entries.append(
             {
                 "key": group.key,
+                "constraints": constraints,
                 "tasks": tasks,
                 "roots": roots,
                 "reason": sorted({w.method for w in group.windows.values()})
@@ -169,5 +200,11 @@ def verify_plan(
             raise ValueError(f"missing binding for {key}")
         for field, want in check["required"].items():
             value = actual.get(field)
+            if (
+                field == "max_top_logprobs"
+                and type(value) is int
+                and (value == -1 or value >= want)
+            ):
+                continue
             if type(value) is not type(want) or value != want:
                 raise ValueError(f"{key}: missing or conflicting {field}")

@@ -515,7 +515,14 @@ def _serving_groups(
             }
         else:
             for name, plan in group.plans.items():
-                entries[name] = entry(name, plan, scaled=True)
+                entries[name] = entry(
+                    name,
+                    plan,
+                    scaled=any(
+                        w.method in ("scaling", "extrapolate")
+                        for w in group.windows.values()
+                    ),
+                )
                 names[name] = group.key
                 recipes[name] = plan_dicts[name]
         out.append(
