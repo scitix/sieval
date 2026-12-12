@@ -1,11 +1,14 @@
-"""Result directories written by released SiEval resume under the next release.
+"""Historical stage identities migrate within a compatible result schema.
 
 The fixtures are ``human_eval_0shot_gen`` task directories that SiEval 0.10.0,
 0.10.2 and 0.11.0 wrote for five HumanEval problems against a fake model.
 ``human_eval-5.jsonl`` holds those five problems, so the data identity they
 recorded matches. All three recorded identity schema 1; a resume reads it and
-writes schema 4, rendering the five recorded prompts once to check that
-``preprocess`` is unchanged.
+writes the current identity schema, rendering the five recorded prompts once
+to check that ``preprocess`` is unchanged. The historical result-schema gate
+is tested on untouched copies. Stage migration tests explicitly stamp copied
+fixtures with the current result schema to isolate identity migration; this is
+not a supported migration of historical production results.
 
 The grading tests point ``SIEVAL_CODE_EVAL_API`` at a fake code evaluator and
 declare it the vendored service each fixture recorded, so the service identity
@@ -35,6 +38,7 @@ import sieval.core.runners.runner
 import sieval.core.utils.meta
 from sieval.cli.main import app
 from sieval.core.runners import task_resume_plan
+from sieval.core.runners.resume_gate import ResumeVersionError
 from sieval.core.runners.runner import gate_resume_version
 from sieval.core.tasks.run_meta import (
     GRADING_STAGES,
@@ -54,9 +58,16 @@ NEXT = "0.12.0"
 _PASSING = "return any(abs(a - b) < threshold"
 
 
-def _copy(release: str, tmp_path: Path) -> Path:
+def _copy(release: str, tmp_path: Path, *, current_schema: bool = True) -> Path:
     root = tmp_path / "result"
     shutil.copytree(FIXTURES / f"result-dir-{release}" / TASK, root / TASK)
+    if current_schema:
+        # These cases exercise stage-identity migration independently of the
+        # result-schema gate, which must reject the untouched released fixtures.
+        path = root / TASK / "meta.json"
+        meta = orjson.loads(path.read_bytes())
+        meta["result_schema_version"] = RESULT_SCHEMA_VERSION
+        path.write_bytes(orjson.dumps(meta))
     return root
 
 
@@ -66,11 +77,15 @@ def _meta(root: Path) -> dict:
 
 @pytest.mark.parametrize("release", RELEASES)
 @pytest.mark.parametrize("current", [NEXT, f"{NEXT}+gabc1234", "0.12.1.dev3"])
-def test_the_gate_admits_a_released_directory(release, current, tmp_path):
-    root = _copy(release, tmp_path)
-    recorded = _meta(root).get("result_schema_version")
-    assert recorded in (None, RESULT_SCHEMA_VERSION)
-    gate_resume_version(root / TASK, current)  # no raise
+def test_the_gate_rejects_an_untouched_schema_1_directory(release, current, tmp_path):
+    root = _copy(release, tmp_path, current_schema=False)
+    before = (root / TASK / "meta.json").read_bytes()
+    assert _meta(root).get("result_schema_version") in (None, 1)
+    with pytest.raises(
+        ResumeVersionError, match="result schema version 1 differs from 2"
+    ):
+        gate_resume_version(root / TASK, current)
+    assert (root / TASK / "meta.json").read_bytes() == before
 
 
 class _Evaluator:

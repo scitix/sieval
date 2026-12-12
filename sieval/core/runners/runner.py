@@ -784,6 +784,8 @@ class TaskRunner:
 
         # Session barriers; samples held at the stop; finished samples by stage.
         self._barriers: StageBarriers | None = None
+        self._pipeline: anyio.CapacityLimiter | None = None
+        self._admitted: set[str | int] = set()
         self._parked: set[str | int] = set()
         self._finished_stage: dict[str, set[str | int]] = {}
         self._stopped_after: str | None = None
@@ -1086,6 +1088,11 @@ class TaskRunner:
                 anomaly_details=anomaly_details,
             )
 
+            # A bounded channel alone cannot cap a dispatcher spawning one
+            # task per item. Hold a slot across infer through feedback. Barriers
+            # need every sample to reach the boundary before feedback can run.
+            if self._barriers is None:
+                self._pipeline = anyio.CapacityLimiter(self._stream_buffer_capacity)
             # 7. Execution Loop (Dual Streams)
             compute_send, compute_recv = anyio.create_memory_object_stream(
                 self._stream_buffer_capacity
@@ -1107,6 +1114,8 @@ class TaskRunner:
                     compute_send, compute_recv, storage_recv, storage_send, pending_ids
                 )
             finally:
+                self._pipeline = None
+                self._admitted.clear()
                 if self._progress:
                     self._progress.write_in(None)
                 # A raised stage or an interrupt cancels the storage worker
@@ -1505,6 +1514,12 @@ class TaskRunner:
                     await self._barriers.update()
 
                 terminal = ctx.is_terminal()
+                if (
+                    terminal or ctx.stage == TaskStage.INITIAL
+                ) and ctx.sample_id in self._admitted:
+                    assert self._pipeline is not None
+                    self._admitted.remove(ctx.sample_id)
+                    self._pipeline.release_on_behalf_of(ctx.sample_id)
                 if terminal:
                     await storage_send.send(ctx)
                     self._stored_terminal.add(ctx.sample_id)
@@ -1592,6 +1607,11 @@ class TaskRunner:
         if self._barriers is not None:
             # Held until every sample of the session finished the stage before.
             await self._barriers.before_action(action)
+
+        # Acquire before stage/global limits so feedback can always drain.
+        if action is TaskAction.INFER and self._pipeline is not None:
+            await self._pipeline.acquire_on_behalf_of(ctx.sample_id)
+            self._admitted.add(ctx.sample_id)
 
         shared_limiter = get_limiter_for(
             action, self._shared_global_limiter, self._shared_stage_limiters

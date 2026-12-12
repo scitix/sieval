@@ -1287,7 +1287,7 @@ class TestWireTranslation:
     async def test_reasoning_effort_none_does_not_require_a_reasoning_item(
         self,
     ) -> None:
-        dialect, create = _dialect(_response(_message()))
+        dialect, create = _dialect(_response(_message(), reasoning_effort="none"))
 
         response = await dialect.arun(
             Request(input=_chat(), reasoning=ReasoningParams(effort="none"))
@@ -2303,10 +2303,6 @@ class TestPreflightRejections:
                 '"id":"rs_2","summary":[],"encrypted_content":"opaque"}]}'
             ),
             pytest.param(
-                _opaque_reasoning_continuation(unknown=None),
-                id="reasoning-item-unknown-null-field",
-            ),
-            pytest.param(
                 _opaque_reasoning_continuation(summary="bad"),
                 id="reasoning-summary-not-list",
             ),
@@ -2315,12 +2311,6 @@ class TestPreflightRejections:
                     summary=[{"type": "reasoning_text", "text": "bad"}]
                 ),
                 id="reasoning-summary-wrong-type",
-            ),
-            pytest.param(
-                _opaque_reasoning_continuation(
-                    summary=[{"type": "summary_text", "text": "ok", "extra": None}]
-                ),
-                id="reasoning-summary-extra-field",
             ),
             pytest.param(
                 _opaque_reasoning_continuation(
@@ -2337,12 +2327,6 @@ class TestPreflightRejections:
                     content=[{"type": "summary_text", "text": "bad"}]
                 ),
                 id="reasoning-content-wrong-type",
-            ),
-            pytest.param(
-                _opaque_reasoning_continuation(
-                    content=[{"type": "reasoning_text", "text": "ok", "extra": None}]
-                ),
-                id="reasoning-content-extra-field",
             ),
             pytest.param(
                 _opaque_reasoning_continuation(status=1),
@@ -3165,7 +3149,11 @@ class TestResponseLifting:
     @pytest.mark.anyio
     async def test_reasoning_content_falls_back_when_summary_is_absent(self) -> None:
         dialect, _ = _dialect(
-            _response(_reasoning(summary=None, content="visible"), _message())
+            _response(
+                _reasoning(summary=None, content="visible"),
+                _message(),
+                reasoning_effort="low",
+            )
         )
 
         response = await dialect.arun(
@@ -3388,3 +3376,26 @@ class TestStreaming:
             await dialect.arun(
                 Request(input=_chat(), scheduling=SchedulingParams(stream=True))
             )
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("reported", ["low", "high", None])
+async def test_effort_requires_exact_echo(stream, reported):
+    raw = _sdk_response_payload()
+    raw["reasoning"] = {"effort": reported}
+    dialect, _ = _dialect(
+        _AsyncItems([_sdk_completed_event(response=raw)])
+        if stream
+        else SDKResponse.model_validate(raw)
+    )
+    req = Request(
+        input=_chat(),
+        reasoning=ReasoningParams(effort="low"),
+        scheduling=SchedulingParams(stream=stream),
+    )
+    if reported == "low":
+        assert (await dialect.arun(req)).texts
+    else:
+        with pytest.raises(OutputContractError, match=f"requested 'low'.*{reported}"):
+            await dialect.arun(req)

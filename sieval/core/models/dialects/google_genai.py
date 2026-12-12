@@ -98,6 +98,7 @@ from ._google_genai_wire import (
     validate_wire_body,
 )
 from ._http_status import raise_for_provider_status
+from ._streaming import StreamSlice
 
 _THINKING_LEVELS = frozenset({"minimal", "low", "medium", "high"})
 _HOSTED_TOOL_KINDS = frozenset({"google_search", "url_context"})
@@ -1070,7 +1071,7 @@ def _validate_opaque_contents(raw: object) -> list[dict[str, JSONValue]]:
         raise AssertionError("copied Google contents must remain a list")
     result: list[dict[str, JSONValue]] = []
     for content_index, content in enumerate(copied):
-        if not isinstance(content, dict) or set(content) != {"role", "parts"}:
+        if not isinstance(content, dict) or not {"role", "parts"}.issubset(content):
             raise DialectError(
                 f"Google opaque content {content_index} has invalid shape"
             )
@@ -1085,16 +1086,6 @@ def _validate_opaque_contents(raw: object) -> list[dict[str, JSONValue]]:
             if not isinstance(part, dict):
                 raise DialectError(
                     f"Google opaque part {content_index}.{part_index} is not an object"
-                )
-            unknown = set(part) - (
-                _OPAQUE_PART_FIELDS
-                | _PART_AUXILIARY_FIELDS
-                | {"thought", "thoughtSignature"}
-            )
-            if unknown:
-                raise DialectError(
-                    "Google opaque part has unsupported field(s): "
-                    + ", ".join(sorted(unknown))
                 )
             data_fields = set(part) & _OPAQUE_PART_FIELDS
             if len(data_fields) != 1:
@@ -2663,12 +2654,6 @@ class GoogleGenAIDialect:
                 parts: Sequence[object] = ()
             elif isinstance(content, Mapping):
                 content_mapping = cast(Mapping[str, JSONValue], content)
-                unknown_content = set(content_mapping) - {"role", "parts"}
-                if unknown_content:
-                    raise OutputContractError(
-                        "Google response content has unsupported field(s): "
-                        + ", ".join(sorted(unknown_content))
-                    )
                 role = content_mapping.get("role")
                 if role is not None and role != "model":
                     raise OutputContractError(
@@ -2687,16 +2672,6 @@ class GoogleGenAIDialect:
                 if not isinstance(raw_part, Mapping):
                     raise OutputContractError("Google response part must be an object")
                 part = cast(Mapping[str, JSONValue], raw_part)
-                unknown_part = set(part) - (
-                    _OPAQUE_PART_FIELDS
-                    | _PART_AUXILIARY_FIELDS
-                    | {"thought", "thoughtSignature"}
-                )
-                if unknown_part:
-                    raise OutputContractError(
-                        "Google response part has unsupported field(s): "
-                        + ", ".join(sorted(unknown_part))
-                    )
                 if error := _part_auxiliary_error(
                     part, f"candidates[{index}].parts[{part_index}]"
                 ):
@@ -3054,7 +3029,9 @@ class GoogleGenAIDialect:
                 )
             chunks.append(event)
 
+        slice_budget = StreamSlice()
         async for line in response.aiter_lines():
+            await slice_budget.check()
             if not line:
                 flush_event()
                 continue

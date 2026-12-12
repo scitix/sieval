@@ -1237,9 +1237,9 @@ class TestStreaming:
                         },
                     },
                 ),
-                "unsupported field",
+                "omitted message_delta",
             ),
-            (({"type": "ping", "future": True},), "unsupported field"),
+            (({"type": "ping", "future": True},), "omitted message_start"),
             (
                 (
                     _stream_start(usage={"input_tokens": 7, "output_tokens": 1}),
@@ -1566,7 +1566,6 @@ class TestResponseGuards:
             ({**_response(), "role": "user"}, "response.role"),
             ({**_response(), "model": None}, "response.model"),
             ({**_response(), "stop_reason": "unknown"}, "unsupported"),
-            ({**_response(), "future_semantic": {}}, "unsupported field"),
             (
                 {**_response(), "container": {"id": "container_1"}},
                 "container has no shared-IR mapping",
@@ -1590,14 +1589,6 @@ class TestResponseGuards:
                     "stop_details": {"type": "refusal", "category": 1},
                 },
                 "stop_details.category must be a string or null",
-            ),
-            (
-                {
-                    **_response(),
-                    "stop_reason": "refusal",
-                    "stop_details": {"type": "refusal", "future": True},
-                },
-                "stop_details has unsupported field",
             ),
             (
                 {
@@ -3089,6 +3080,13 @@ class TestOpaqueContinuationValidation:
             "reasoning": {"thinking": None, "effort": None},
         }
 
+    def test_native_tool_history_accepts_additive_metadata(self) -> None:
+        _validate_history_block(
+            {"type": "tool_use", "id": "id", "name": "x", "input": {}, "future": True},
+            "history[0]",
+            role="assistant",
+        )
+
     @pytest.mark.parametrize(
         ("mutate", "message"),
         [
@@ -3240,17 +3238,6 @@ class TestOpaqueContinuationValidation:
                 {"type": "tool_use", "id": "id", "name": "x", "input": {}},
                 "user",
                 "requires assistant role",
-            ),
-            (
-                {
-                    "type": "tool_use",
-                    "id": "id",
-                    "name": "x",
-                    "input": {},
-                    "future": True,
-                },
-                "assistant",
-                "canonical tool_use",
             ),
             (
                 {"type": "tool_use", "id": "id", "name": "x", "input": []},
@@ -3481,39 +3468,10 @@ class TestAdditionalProviderResponseBoundaries:
         [
             ({**_response(), "id": ""}, "response.id"),
             ({**_response(), "content": {}}, "response.content must be a list"),
-            (
-                _response([{"type": "text", "text": "x", "future": True}]),
-                "unsupported text fields",
-            ),
             (_response([{"type": "text", "text": 1}]), "text must be a string"),
-            (
-                _response(
-                    [{"type": "thinking", "thinking": "x", "signature": "sig", "x": 1}]
-                ),
-                "unsupported thinking fields",
-            ),
             (
                 _response([{"type": "thinking", "thinking": 1, "signature": "sig"}]),
                 "thinking must be a string",
-            ),
-            (
-                _response([{"type": "redacted_thinking", "data": "x", "future": True}]),
-                "unsupported redacted-thinking fields",
-            ),
-            (
-                _response(
-                    [
-                        {
-                            "type": "tool_use",
-                            "id": "id",
-                            "name": "x",
-                            "input": {},
-                            "future": True,
-                        }
-                    ],
-                    stop_reason="tool_use",
-                ),
-                "unsupported tool_use fields",
             ),
             (
                 _response(
@@ -3525,10 +3483,6 @@ class TestAdditionalProviderResponseBoundaries:
             (
                 {**_response(stop_reason="stop_sequence"), "stop_sequence": None},
                 "response.stop_sequence",
-            ),
-            (
-                _response(usage={"input_tokens": 1, "output_tokens": 1, "future": 1}),
-                "unsupported field",
             ),
             (
                 _response(
@@ -3571,16 +3525,6 @@ class TestAdditionalProviderResponseBoundaries:
                     usage={
                         "input_tokens": 1,
                         "output_tokens": 1,
-                        "output_tokens_details": {"thinking_tokens": 0, "future": 0},
-                    }
-                ),
-                "output_tokens_details has unsupported fields",
-            ),
-            (
-                _response(
-                    usage={
-                        "input_tokens": 1,
-                        "output_tokens": 1,
                         "output_tokens_details": "not-an-object",
                     }
                 ),
@@ -3608,7 +3552,7 @@ class TestAdditionalProviderResponseBoundaries:
     @pytest.mark.parametrize(
         ("events", "message"),
         [
-            (({"type": "future"},), "unsupported Anthropic stream event"),
+            (({"type": "future"},), "omitted message_start"),
             (
                 (_stream_start(), _stream_start()),
                 "two message_start",

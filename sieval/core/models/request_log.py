@@ -15,6 +15,7 @@ keeps only the provider's own error code (:func:`provider_error_code`). A third,
 AI-Generated Code - Claude Opus 5.5 (Anthropic)
 """
 
+import asyncio
 import contextvars
 import email.utils
 import inspect
@@ -206,7 +207,53 @@ class _Attempt:
     retry_after_header_s: float | None = None
     #: When the request headers went out (httpcore's trace).
     sent: float | None = None
+    reasoning_effort: dict[str, JSONValue] | None = None
     on_end: Callable[[], None] | None = field(default=None, repr=False)
+
+    phases: dict[str, float] = field(default_factory=dict)
+    _starts: dict[str, float] = field(default_factory=dict)
+    _timer: asyncio.TimerHandle | None = None
+
+    def monitor(self) -> None:
+        """Measure timer lateness on asyncio, including stalls ending before a tick."""
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        self._timer = loop.call_later(0.1, self._tick)
+
+    def _tick(self) -> None:
+        self._lag()
+        self.monitor()
+
+    def _lag(self) -> None:
+        if self._timer is not None:
+            late = asyncio.get_running_loop().time() - self._timer.when()
+            if late >= 0:
+                self.phases["loop_lag_max_s"] = max(
+                    late, self.phases.get("loop_lag_max_s", 0)
+                )
+            self._timer.cancel()
+            self._timer = None
+
+    def record(self, name: str) -> None:
+        # Dispatch includes pool wait. HTTP/2 stream allocation and proxy setup
+        # can also precede sending, so never label the residual as pure pool time.
+        now = time.monotonic()
+        op, _, state = name.rpartition(".")
+        step = op.rsplit(".", 1)[-1]
+        if state == "started":
+            if step in ("connect_tcp", "send_request_headers", "connect_unix_socket"):
+                self.phases.setdefault("dispatch_s", now - self.started)
+            if step == "send_request_headers" and self.sent is None:
+                self.sent = now
+            if step in ("connect_tcp", "start_tls"):
+                self._starts[step] = now
+        elif state in ("complete", "failed") and step in self._starts:
+            key = "tcp_s" if step == "connect_tcp" else "tls_s"
+            self.phases[key] = self.phases.get(key, 0) + (now - self._starts.pop(step))
+        elif step == "receive_response_headers" and state == "complete":
+            self.phases.setdefault("headers_s", now - self.started)
 
     def ok(self) -> bool:
         return self.outcome in ("2xx", CONTENT_FILTERED) and self.error is None
@@ -217,6 +264,7 @@ class _Attempt:
         if self.ended is not None:
             return
         self.ended = time.monotonic()
+        self._lag()
         if self.on_end is not None:
             self.on_end()
 
@@ -346,6 +394,7 @@ class CallScope:
                 "started_at": _iso(attempt.started_at),
                 "ended_at": _iso(attempt.started_at + (ended - attempt.started)),
                 "offset_s": round(attempt.started - stage.run_start, 6),
+                "phases": {k: round(v, 6) for k, v in attempt.phases.items()},
                 "latency_s": round(ended - attempt.started, 6),
                 # Part of `latency_s` before the headers went out; `None` if never.
                 "connect_s": (
@@ -364,6 +413,11 @@ class CallScope:
                 "error": attempt.error,
                 "error_code": attempt.error_code,
                 "request_id": attempt.request_id,
+                **(
+                    {"reasoning_effort": attempt.reasoning_effort}
+                    if attempt.reasoning_effort is not None
+                    else {}
+                ),
                 "retry_after_s": (
                     round(following.started - ended, 6)
                     if following is not None
@@ -388,6 +442,18 @@ def _usage_json(
 _STAGE: contextvars.ContextVar[StageScope | None] = contextvars.ContextVar(
     "sieval_request_stage", default=None
 )
+
+
+def record_reasoning_effort(requested: str | None, reported: str | None) -> None:
+    """Attach the terminal echo only to the attempt that produced it."""
+    call = _CALL.get()
+    if call is not None and call.attempts:
+        call.attempts[-1].reasoning_effort = {
+            "requested": requested,
+            "reported": reported,
+        }
+
+
 _CALL: contextvars.ContextVar[CallScope | None] = contextvars.ContextVar(
     "sieval_request_call", default=None
 )
@@ -690,7 +756,15 @@ class _AttemptStream(httpx.AsyncByteStream):
     async def __aiter__(self) -> AsyncIterator[bytes]:
         try:
             async for chunk in self._inner:
-                yield chunk
+                received = time.monotonic()
+                phases = self._attempt.phases
+                phases.setdefault("first_chunk_s", received - self._attempt.started)
+                try:
+                    yield chunk
+                finally:
+                    phases["consumer_s"] = phases.get("consumer_s", 0) + (
+                        time.monotonic() - received
+                    )
         except BaseException as exc:
             _finish_error(self._attempt, exc)
             raise
@@ -709,8 +783,7 @@ def _sent_trace(
     """An httpcore ``trace`` stamping when the headers go out, then *inner*."""
 
     async def trace(name: str, info: dict) -> None:
-        if attempt.sent is None and name.endswith("send_request_headers.started"):
-            attempt.sent = time.monotonic()
+        attempt.record(name)
         if inner is not None:
             result = inner(name, info)
             if inspect.isawaitable(result):
@@ -778,6 +851,7 @@ class RecordingAsyncClient(httpx.AsyncClient):
         self._in_flight += 1
         attempt = call.begin_attempt(self._in_flight)
         attempt.on_end = self._leave
+        attempt.monitor()
         # Restored after the try: a retry of this request must not chain onto
         # this attempt's trace and stamp it again.
         extensions = request.extensions

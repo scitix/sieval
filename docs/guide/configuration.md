@@ -271,6 +271,20 @@ async def preprocess(self, raw, ctx):
 With no wrapper the prompt is unchanged. A wrapping model and a plain one
 share `data` and `preprocess` and differ in `inference` (see [Resume](#resume)).
 
+## Provider Response Compatibility
+
+Dialects validate known fields needed for text, tools, usage and terminal state.
+Unconsumed response metadata is accepted, and native continuation histories retain
+provider fields. Unsupported request settings, unknown content kinds and malformed
+known values remain errors. Anthropic Messages and Google Interactions streams
+ignore unknown diagnostic event types; valid completion events are still required.
+
+In OpenAI Responses, assistant `phase: commentary` is retained in native history
+but excluded from answer text, citations and logprobs. `phase: final_answer`, an
+absent phase and `null` use ordinary answer semantics. Native continuation retains
+both commentary and final-answer messages, including when there is no reasoning
+item. See the [Responses API reference](https://developers.openai.com/api/reference/resources/responses/methods/create).
+
 ## Task Pipeline
 
 Each task implements a typed 5-stage pipeline:
@@ -387,8 +401,14 @@ A run killed between appending a record and indexing it reruns that stage.
 
 ## Resume
 
-A resume compares each task's recorded stage identities (`meta.json`) with this
-run's, and reruns each sample from the earliest stage that changed:
+A resume first requires `meta.json`'s `result_schema_version` to match the
+running build. The current result schema is 2: schema-1 result directories are
+refused because phase-aware answer extraction can change previously scored
+results. Use the build that wrote the directory, or start fresh in another one.
+
+Within a compatible result schema, a resume compares each task's recorded stage
+identities (`meta.json`) with this run's, and reruns each sample from the earliest
+stage that changed:
 
 | Differs | Resume |
 | --- | --- |

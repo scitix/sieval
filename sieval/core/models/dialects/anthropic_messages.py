@@ -68,6 +68,7 @@ from sieval.core.models.ir import (
 from sieval.core.types import JSONValue
 
 from ._http_status import raise_for_provider_status
+from ._streaming import StreamSlice
 
 _ANTHROPIC_VERSION = "2023-06-01"
 _MESSAGES_PATH = "messages"
@@ -101,40 +102,18 @@ _IR_OWNED_BODY_KEYS = BINDING_RESOURCE_KEYS | frozenset(
         "tool_choice",
     }
 )
-_MESSAGE_RESPONSE_KEYS = frozenset(
+_STREAM_EVENT_TYPES = frozenset(
     {
-        "id",
-        "type",
-        "role",
-        "content",
-        "model",
-        "stop_reason",
-        "stop_sequence",
-        "usage",
-        "container",
-        "stop_details",
+        "ping",
+        "error",
+        "message_start",
+        "content_block_start",
+        "content_block_delta",
+        "content_block_stop",
+        "message_delta",
+        "message_stop",
     }
 )
-_STREAM_EVENT_KEYS: Mapping[str, frozenset[str]] = MappingProxyType(
-    {
-        "ping": frozenset({"type"}),
-        "error": frozenset({"type", "error"}),
-        "message_start": frozenset({"type", "message"}),
-        "content_block_start": frozenset({"type", "index", "content_block"}),
-        "content_block_delta": frozenset({"type", "index", "delta"}),
-        "content_block_stop": frozenset({"type", "index"}),
-        "message_delta": frozenset({"type", "delta", "usage"}),
-        "message_stop": frozenset({"type"}),
-    }
-)
-_MESSAGE_DELTA_KEYS = frozenset(
-    {"stop_reason", "stop_sequence", "container", "stop_details"}
-)
-#: ``recommended_model``, ``fallback_credit_token`` and
-#: ``fallback_has_prefill_claim`` are omitted: each needs an ``anthropic-beta``
-#: header, which this dialect does not send, so all three are unreachable and
-#: rejected as unknown.  Adding header passthrough means mapping them here.
-_REFUSAL_DETAIL_KEYS = frozenset({"type", "category", "explanation"})
 
 
 def _validate_reasoning_config(options: object) -> None:
@@ -326,16 +305,6 @@ def _json_mapping(value: object, path: str) -> dict[str, JSONValue]:
     return cast(dict[str, JSONValue], copied)
 
 
-def _reject_unknown_fields(
-    value: Mapping[str, object], allowed: frozenset[str], path: str
-) -> None:
-    unknown = set(value) - allowed
-    if unknown:
-        raise OutputContractError(
-            f"{path} has unsupported field(s): " + ", ".join(sorted(unknown))
-        )
-
-
 def _required_string(value: object, path: str) -> str:
     if not isinstance(value, str) or not value:
         raise OutputContractError(f"{path} must be a non-empty string")
@@ -357,7 +326,6 @@ def _validate_stop_details(stop_reason: str, raw: object) -> None:
         return
 
     details = _json_mapping(raw, "response.stop_details")
-    _reject_unknown_fields(details, _REFUSAL_DETAIL_KEYS, "response.stop_details")
     if details.get("type") != "refusal":
         raise OutputContractError("response.stop_details.type must be 'refusal'")
     for field in ("category", "explanation"):
@@ -930,9 +898,7 @@ def _validate_history_block(
 ) -> None:
     block_type = block.get("type")
     if block_type == "text":
-        if set(block) - {"type", "text", "citations"} or not isinstance(
-            block.get("text"), str
-        ):
+        if not isinstance(block.get("text"), str):
             raise DialectError(f"{path} is not a canonical text block")
         citations = block.get("citations")
         if "citations" in block and citations is not None and citations != []:
@@ -947,7 +913,7 @@ def _validate_history_block(
         if role != "assistant":
             raise DialectError(f"{path} tool_use block requires assistant role")
         allowed = {"type", "id", "name", "input"}
-        if set(block) != allowed:
+        if not allowed.issubset(block) or "caller" in block or "toolset_name" in block:
             raise DialectError(f"{path} is not a canonical tool_use block")
         _required_history_string(block.get("id"), f"{path}.id")
         _required_history_string(block.get("name"), f"{path}.name")
@@ -967,18 +933,18 @@ def _validate_history_block(
             raise DialectError(f"{path}.is_error must be a boolean")
         return
     if block_type == "thinking":
-        if role != "assistant" or set(block) != {
+        if role != "assistant" or not {
             "type",
             "thinking",
             "signature",
-        }:
+        }.issubset(block):
             raise DialectError(f"{path} is not a canonical thinking block")
         if not isinstance(block.get("thinking"), str):
             raise DialectError(f"{path}.thinking must be a string")
         _required_history_string(block.get("signature"), f"{path}.signature")
         return
     if block_type == "redacted_thinking":
-        if role != "assistant" or set(block) != {"type", "data"}:
+        if role != "assistant" or not {"type", "data"}.issubset(block):
             raise DialectError(f"{path} is not a canonical redacted-thinking block")
         _required_history_string(block.get("data"), f"{path}.data")
         return
@@ -1327,24 +1293,6 @@ def _structured_output(req: Request, text: str) -> StructuredOutput | None:
 
 def _usage_stats(raw: object) -> UsageStats:
     usage = _json_mapping(raw, "response.usage")
-    allowed = {
-        "input_tokens",
-        "output_tokens",
-        "cache_creation_input_tokens",
-        "cache_read_input_tokens",
-        "cache_creation",
-        "server_tool_use",
-        "service_tier",
-        "inference_geo",
-        "output_tokens_details",
-    }
-    unknown = set(usage) - allowed
-    if unknown:
-        # Unknown accounting fields can change totals.  Refuse to pretend the
-        # persisted usage record is complete until they have an explicit mapping.
-        raise OutputContractError(
-            "response.usage has unsupported field(s): " + ", ".join(sorted(unknown))
-        )
     uncached = _nonnegative_int(
         usage.get("input_tokens"), "response.usage.input_tokens"
     )
@@ -1368,7 +1316,7 @@ def _usage_stats(raw: object) -> UsageStats:
             "ephemeral_1h_input_tokens",
             "ephemeral_5m_input_tokens",
         }
-        if set(details) != expected_detail_keys:
+        if not expected_detail_keys.issubset(details):
             raise OutputContractError(
                 "response.usage.cache_creation has unsupported fields"
             )
@@ -1388,7 +1336,7 @@ def _usage_stats(raw: object) -> UsageStats:
             server_tool_usage, "response.usage.server_tool_use"
         )
         expected_server_keys = {"web_fetch_requests", "web_search_requests"}
-        if set(server_details) != expected_server_keys:
+        if not expected_server_keys.issubset(server_details):
             raise OutputContractError(
                 "response.usage.server_tool_use has unsupported fields"
             )
@@ -1419,7 +1367,7 @@ def _usage_stats(raw: object) -> UsageStats:
         details_mapping = _json_mapping(
             raw_output_details, "response.usage.output_tokens_details"
         )
-        if set(details_mapping) != {"thinking_tokens"}:
+        if "thinking_tokens" not in details_mapping:
             raise OutputContractError(
                 "response.usage.output_tokens_details has unsupported fields"
             )
@@ -1448,9 +1396,6 @@ def _validated_content_block(
     block = _json_mapping(raw, path)
     block_type = block.get("type")
     if block_type == "text":
-        allowed = {"type", "text", "citations"}
-        if set(block) - allowed:
-            raise OutputContractError(f"{path} has unsupported text fields")
         text = block.get("text")
         if not isinstance(text, str):
             raise OutputContractError(f"{path}.text must be a string")
@@ -1459,34 +1404,22 @@ def _validated_content_block(
             raise OutputContractError(
                 "Anthropic citations have no lossless provider-neutral mapping"
             )
-        canonical: dict[str, JSONValue] = {"type": "text", "text": text}
-        if "citations" in block:
-            canonical["citations"] = copy_json_value(citations, f"{path}.citations")
-        return canonical, text, None, False
+        return dict(block), text, None, False
     if block_type == "thinking":
-        if set(block) != {"type", "thinking", "signature"}:
-            raise OutputContractError(f"{path} has unsupported thinking fields")
         thinking = block.get("thinking")
         if not isinstance(thinking, str):
             raise OutputContractError(f"{path}.thinking must be a string")
-        signature = _required_string(block.get("signature"), f"{path}.signature")
+        _required_string(block.get("signature"), f"{path}.signature")
         return (
-            {"type": "thinking", "thinking": thinking, "signature": signature},
+            dict(block),
             thinking,
             None,
             True,
         )
     if block_type == "redacted_thinking":
-        if set(block) != {"type", "data"}:
-            raise OutputContractError(
-                f"{path} has unsupported redacted-thinking fields"
-            )
-        data = _required_string(block.get("data"), f"{path}.data")
-        return {"type": "redacted_thinking", "data": data}, None, None, True
+        _required_string(block.get("data"), f"{path}.data")
+        return dict(block), None, None, True
     if block_type == "tool_use":
-        allowed = {"type", "id", "name", "input", "caller", "toolset_name"}
-        if set(block) - allowed:
-            raise OutputContractError(f"{path} has unsupported tool_use fields")
         if "caller" in block or "toolset_name" in block:
             raise OutputContractError(
                 "Anthropic delegated/toolset tool calls have no shared-IR mapping"
@@ -1497,12 +1430,7 @@ def _validated_content_block(
         if not isinstance(arguments, Mapping):
             raise OutputContractError(f"{path}.input must be an object")
         copied_arguments = copy_json_value(arguments, f"{path}.input")
-        canonical = {
-            "type": "tool_use",
-            "id": call_id,
-            "name": name,
-            "input": copied_arguments,
-        }
+        canonical = dict(block)
         return (
             canonical,
             None,
@@ -1698,7 +1626,9 @@ async def _sse_events(response: httpx.Response) -> AsyncIterator[dict[str, JSONV
         event_name = None
         return event
 
+    slice_budget = StreamSlice()
     async for line in response.aiter_lines():
+        await slice_budget.check()
         if line == "":
             event = finish_event()
             if event is not None:
@@ -1726,14 +1656,12 @@ def _apply_stream_delta(
     delta_type = delta.get("type")
     block_type = block.get("type")
     if delta_type == "text_delta" and block_type == "text":
-        _reject_unknown_fields(delta, frozenset({"type", "text"}), path)
         text = delta.get("text")
         if not isinstance(text, str):
             raise OutputContractError(f"{path}.text must be a string")
         block["text"] = cast(str, block.get("text", "")) + text
         return
     if delta_type == "thinking_delta" and block_type == "thinking":
-        _reject_unknown_fields(delta, frozenset({"type", "thinking"}), path)
         if block.get("_signature_delta_seen") is True:
             raise OutputContractError(f"{path} followed the terminal signature delta")
         thinking = delta.get("thinking")
@@ -1742,7 +1670,6 @@ def _apply_stream_delta(
         block["thinking"] = cast(str, block.get("thinking", "")) + thinking
         return
     if delta_type == "signature_delta" and block_type == "thinking":
-        _reject_unknown_fields(delta, frozenset({"type", "signature"}), path)
         if block.get("_signature_delta_seen") is True:
             raise OutputContractError(f"{path} duplicated the signature delta")
         signature = delta.get("signature")
@@ -1752,7 +1679,6 @@ def _apply_stream_delta(
         block["_signature_delta_seen"] = True
         return
     if delta_type == "input_json_delta" and block_type == "tool_use":
-        _reject_unknown_fields(delta, frozenset({"type", "partial_json"}), path)
         partial = delta.get("partial_json")
         if not isinstance(partial, str):
             raise OutputContractError(f"{path}.partial_json must be a string")
@@ -1797,11 +1723,14 @@ async def _terminal_stream_message(response: httpx.Response) -> dict[str, JSONVa
     saw_stop = False
     async for event in _sse_events(response):
         event_type = event.get("type")
-        if not isinstance(event_type, str) or event_type not in _STREAM_EVENT_KEYS:
+        if not isinstance(event_type, str) or not event_type:
             raise OutputContractError(
                 f"unsupported Anthropic stream event {event_type!r}"
             )
-        _reject_unknown_fields(event, _STREAM_EVENT_KEYS[event_type], "stream event")
+        # Providers add diagnostic event types independently of content deltas.
+        # They cannot replace the required message_start/message_stop lifecycle.
+        if event_type not in _STREAM_EVENT_TYPES:
+            continue
         if saw_stop:
             raise OutputContractError(
                 "Anthropic stream emitted data after message_stop"
@@ -1885,7 +1814,6 @@ async def _terminal_stream_message(response: httpx.Response) -> dict[str, JSONVa
                     "Anthropic stream emitted two message_delta events"
                 )
             delta = _json_mapping(event.get("delta"), "message_delta.delta")
-            _reject_unknown_fields(delta, _MESSAGE_DELTA_KEYS, "message_delta.delta")
             stop_reason = delta.get("stop_reason")
             if not isinstance(stop_reason, str) or not stop_reason:
                 raise OutputContractError(
@@ -2348,7 +2276,6 @@ class AnthropicMessagesDialect:
 
     def _lift(self, raw: object, context: _ExecutionContext) -> Response:
         message = _json_mapping(raw, "response")
-        _reject_unknown_fields(message, _MESSAGE_RESPONSE_KEYS, "response")
         if message.get("type") != "message":
             raise OutputContractError("response.type must be 'message'")
         if message.get("role") != "assistant":

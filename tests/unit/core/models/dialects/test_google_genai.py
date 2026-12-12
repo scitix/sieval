@@ -3880,7 +3880,7 @@ class TestResponseLifting:
                 _response(
                     parts=[{"executableCode": {"language": "PYTHON", "code": "1"}}]
                 ),
-                "unsupported field",
+                "unsupported shape",
             ),
             (
                 _response(
@@ -5272,7 +5272,7 @@ class TestOpaqueContinuationBoundaries:
                         }
                     ]
                 ),
-                "unsupported field",
+                "no thought signature or synthetic call correlation",
             ),
             (
                 lambda value: value.update(
@@ -5488,10 +5488,6 @@ class TestAdditionalResponseContracts:
             (
                 _response(candidate_extra={"content": {"role": "model", "parts": [1]}}),
                 "response part must be an object",
-            ),
-            (
-                _response(parts=[{"text": "x", "future": True}]),
-                "unsupported field",
             ),
             (
                 _response(parts=[{"text": "x", "thought": "yes"}]),
@@ -6738,16 +6734,8 @@ class TestCandidateContentGuards:
         ("content", "expected"),
         [
             (
-                {"role": "model", "parts": [{"text": "x"}], "extra": 1},
-                "unsupported field",
-            ),
-            (
                 {"role": "model", "parts": [{"text": "x", "partMetadata": "bad"}]},
                 "partMetadata must be an object",
-            ),
-            (
-                {"role": "model", "parts": [{"text": "t", "thought": True, "x": 1}]},
-                "unsupported field",
             ),
             (
                 {"role": "model", "parts": [{"text": 5, "thought": True}]},
