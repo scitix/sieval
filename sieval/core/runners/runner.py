@@ -3047,6 +3047,11 @@ class TaskRunner:
         declares a budget and its served window is known."""
         if isinstance(self._output_budget, TokenBudgetPolicy):
             if not isinstance(self._subject, Model) or self._context_limit is None:
+                # A plugin ceiling is already on the request. An endpoint
+                # with no known window used to receive it unchanged. Explicit
+                # YAML policies require a window at preflight.
+                if self._output_budget.max_total_tokens is None:
+                    return None
                 raise ValueError(
                     "token_budget requires a candidate model with a known context limit"
                 )

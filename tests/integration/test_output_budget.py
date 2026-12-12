@@ -400,3 +400,14 @@ def test_reasoning_normalizes_without_spending_tokens():
     assert candidate_arguments({"reasoning": {"budget_tokens": 1024}}, {}) == {
         "reasoning": {"budget_tokens": 1024}
     }
+
+
+@pytest.mark.anyio
+async def test_plugin_ceiling_without_declared_window_remains_exact(tmp_path, wire):  # noqa: F811
+    engine = _Engine()
+    wire.before = engine
+    path = _config(tmp_path, engine=None)
+    path.write_text(path.read_text().replace(f"    context_limit: {WINDOW}\n", ""))
+    await arun_session(path)
+    assert engine.sent == dict.fromkeys(PROMPT_TOKENS, CEILING)
+    assert not engine.counted
