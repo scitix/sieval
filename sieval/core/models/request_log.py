@@ -207,6 +207,7 @@ class _Attempt:
     retry_after_header_s: float | None = None
     #: When the request headers went out (httpcore's trace).
     sent: float | None = None
+    reasoning_effort: dict[str, JSONValue] | None = None
     on_end: Callable[[], None] | None = field(default=None, repr=False)
 
     phases: dict[str, float] = field(default_factory=dict)
@@ -412,6 +413,11 @@ class CallScope:
                 "error": attempt.error,
                 "error_code": attempt.error_code,
                 "request_id": attempt.request_id,
+                **(
+                    {"reasoning_effort": attempt.reasoning_effort}
+                    if attempt.reasoning_effort is not None
+                    else {}
+                ),
                 "retry_after_s": (
                     round(following.started - ended, 6)
                     if following is not None
@@ -436,6 +442,18 @@ def _usage_json(
 _STAGE: contextvars.ContextVar[StageScope | None] = contextvars.ContextVar(
     "sieval_request_stage", default=None
 )
+
+
+def record_reasoning_effort(requested: str | None, reported: str | None) -> None:
+    """Attach the terminal echo only to the attempt that produced it."""
+    call = _CALL.get()
+    if call is not None and call.attempts:
+        call.attempts[-1].reasoning_effort = {
+            "requested": requested,
+            "reported": reported,
+        }
+
+
 _CALL: contextvars.ContextVar[CallScope | None] = contextvars.ContextVar(
     "sieval_request_call", default=None
 )

@@ -70,6 +70,7 @@ from sieval.core.models.ir import (
     TopKEntry,
     UsageStats,
 )
+from sieval.core.models.request_log import record_reasoning_effort
 from sieval.core.types import JSONValue
 
 from ._streaming import StreamSlice, closing_stream
@@ -1907,6 +1908,19 @@ class OpenAIResponsesDialect:
                 )
             response_is_stored = reported_store
         usage = _usage_stats(_get(raw, "usage"))
+        # A reasoning item can be absent even for a successfully applied
+        # effort. Only the terminal response echoes the actual setting.
+        requested = context.request.reasoning.effort
+        reported = _get(_get(raw, "reasoning"), "effort")
+        if requested is not None or isinstance(reported, str):
+            record_reasoning_effort(
+                requested, reported if isinstance(reported, str) else None
+            )
+        if requested is not None and reported != requested:
+            raise OutputContractError(
+                f"response.reasoning.effort requested {requested!r}, "
+                f"reported {reported!r}"
+            )
         text_parts: list[str] = []
         reasoning_payloads: list[dict[str, JSONValue]] = []
         reasoning_texts: list[str] = []

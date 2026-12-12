@@ -4229,6 +4229,76 @@ tasks:
         ):
             session.prepare_prelaunch()
 
+    @pytest.mark.parametrize(
+        "declaration",
+        ["capabilities: {reasoning: {effort: low}}", "args: {reasoning_effort: low}"],
+    )
+    @pytest.mark.anyio
+    async def test_responses_effort_has_a_runtime_guard(
+        self, tmp_path: Path, declaration: str, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        path = self._config(
+            tmp_path,
+            f"""
+models:
+  m:
+    name: org/model
+    dialect: openai_responses
+    api_key: mock
+    api_base: https://mock.invalid/v1
+    {declaration}
+tasks:
+  chat:
+    class: fake.ChatTask
+    dataset:
+      class: fake.Dataset
+    model: m
+""",
+        )
+        with patch("sieval.cli.session.resolve_task_class", return_value=self.ChatTask):
+            session = EvalSession(path)
+            result = session.prepare_prelaunch()
+            session._setup_postlaunch_reconciliation()
+            session._setup_models()
+        assert [
+            (c.capability, c.verifier)
+            for c in result.deployment_plans["model:m"].request_checks
+        ] == [("reasoning", "verify_responses_reasoning")]
+
+        async def send(
+            _client: httpx.AsyncClient, request: httpx.Request, **_kwargs: Any
+        ) -> httpx.Response:
+            assert json.loads(request.content)["reasoning"]["effort"] == "low"
+            return httpx.Response(
+                200,
+                request=request,
+                json={
+                    "id": "resp",
+                    "object": "response",
+                    "status": "completed",
+                    "model": "org/model",
+                    "reasoning": {"effort": "low"},
+                    "output": [
+                        {
+                            "type": "message",
+                            "id": "msg",
+                            "role": "assistant",
+                            "status": "completed",
+                            "content": [
+                                {"type": "output_text", "text": "ok", "annotations": []}
+                            ],
+                        }
+                    ],
+                },
+            )
+
+        monkeypatch.setattr(httpx.AsyncClient, "send", send)
+        async with session.models["m"].pool:
+            answer = await session.models["m"].agenerate(
+                [{"role": "user", "content": "test"}], stream=False
+            )
+            assert answer.texts == ["ok"]
+
     def test_active_model_args_enter_reconcile_before_runtime(
         self, tmp_path: Path
     ) -> None:

@@ -141,7 +141,9 @@ _RESPONSE_CHANNEL_BY_CAPABILITY: Mapping[str, str] = {
     "top_logprobs": "top_logprobs",
 }
 
-_REQUEST_CHECK_VERIFIERS = frozenset({"validate_response_channel"})
+_REQUEST_CHECK_VERIFIERS = frozenset(
+    {"validate_response_channel", "verify_responses_reasoning"}
+)
 _REMOVED_SUBCLASS_HOOKS = frozenset({"_agenerate_impl", "_alogprobs_impl"})
 
 
@@ -851,6 +853,14 @@ class Model:
 
         for check in self._runtime_plan.request_checks:
             if check.capability not in active_capabilities:
+                continue
+            if (
+                check.verifier == "verify_responses_reasoning"
+                and check.capability == "reasoning"
+                and self.dialect_id == "openai_responses"
+            ):
+                # Checked against the terminal reply by the dialect, before
+                # projection can discard an echo without a reasoning item.
                 continue
             if check.verifier != "validate_response_channel":
                 # Names were rejected before admission; retain a defensive
