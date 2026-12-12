@@ -3383,9 +3383,25 @@ tasks:
         ]
 
     @pytest.mark.anyio
-    @pytest.mark.parametrize("malformed", [False, True])
+    @pytest.mark.parametrize(
+        ("reply", "error"),
+        [
+            ('{"answer":true}', None),
+            (r'{"answer":true,"reason":"\(x\)"}', "not valid JSON"),
+            ("null", "JSON object"),
+            ("[]", "JSON object"),
+            ("42", "JSON object"),
+            ('{"value":NaN}', "strict JSON"),
+            ('{"a":1,"a":2}', "strict JSON"),
+            ('{"nested":{"d":0,"d":1}}', "strict JSON"),
+        ],
+    )
     async def test_unknown_json_endpoint_validates_each_response(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, malformed: bool
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        reply: str,
+        error: str | None,
     ) -> None:
         from sieval.core.models.dialect import OutputContractError
 
@@ -3416,8 +3432,6 @@ tasks:
             session._setup_postlaunch_reconciliation()
             session._setup_models()
 
-        reply = r'{"answer":true,"reason":"\(x\)"}' if malformed else '{"answer":true}'
-
         async def send(
             _client: httpx.AsyncClient, request: httpx.Request, **_kwargs: Any
         ) -> httpx.Response:
@@ -3444,8 +3458,13 @@ tasks:
 
         monkeypatch.setattr(httpx.AsyncClient, "send", send)
         async with session.models["m"].pool:
-            if malformed:
-                with pytest.raises(OutputContractError, match="not valid JSON"):
+            if not error:
+                with pytest.raises(ValueError, match="singular response channels"):
+                    await session.models["m"].agenerate(
+                        [{"role": "user", "content": "Return JSON"}], n=2
+                    )
+            if error:
+                with pytest.raises(OutputContractError, match=error):
                     await session.models["m"].agenerate(
                         [{"role": "user", "content": "Return JSON"}]
                     )
@@ -3454,6 +3473,49 @@ tasks:
                     [{"role": "user", "content": "Return JSON"}]
                 )
                 assert output.texts == [reply]
+
+    @pytest.mark.anyio
+    async def test_unknown_schema_cannot_pass_an_object_check(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from sieval.core.models.dialect import DialectError
+
+        path = self._config(
+            tmp_path,
+            """
+models:
+  m:
+    name: org/unknown-model
+    dialect: openai_chat
+    api_base: https://example.invalid/v1
+    api_key: test-key
+    args:
+      response_format:
+        type: json_schema
+        json_schema:
+          name: answer
+          schema: {type: object}
+tasks:
+  chat:
+    class: fake.ChatTask
+    dataset:
+      class: fake.Dataset
+    model: m
+""",
+        )
+        session = EvalSession(path)
+        with patch("sieval.cli.session.resolve_task_class", return_value=self.ChatTask):
+            session._setup_prelaunch_reconciliation()
+            session._setup_postlaunch_reconciliation()
+            session._setup_models()
+        send = AsyncMock()
+        monkeypatch.setattr(httpx.AsyncClient, "send", send)
+        async with session.models["m"].pool:
+            with pytest.raises(DialectError, match="cannot verify json_schema"):
+                await session.models["m"].agenerate(
+                    [{"role": "user", "content": "JSON"}]
+                )
+        send.assert_not_awaited()
 
     @pytest.mark.anyio
     async def test_invalid_dialect_fails_before_model_setup(

@@ -37,6 +37,7 @@ from ._legacy_bridge import (
     validate_n,
 )
 from ._shared import named_json_value
+from ._strict_json import strict_json_loads
 from .budget import (
     COUNTING_ENGINES,
     BudgetOverflowError,
@@ -59,6 +60,7 @@ from .deployment import (
 from .dialect import (
     Dialect,
     DialectError,
+    OutputContractError,
     PreparedRequest,
     RequestAudit,
     active_request_capabilities,
@@ -778,6 +780,14 @@ class Model:
             raise DialectError(
                 "unknown request-check verifier: " + ", ".join(unknown_verifiers)
             )
+        # An object check cannot establish arbitrary JSON Schema conformance.
+        # Keep the original refusal for unverified schemas, before any I/O.
+        if projected.structured_output.format == "json_schema" and any(
+            c.capability == "structured_output"
+            and c.verifier == "validate_response_channel"
+            for c in self._runtime_plan.request_checks
+        ):
+            raise DialectError("cannot verify json_schema on this endpoint")
         prepared = self._dialect.prepare(projected, audit)
         audit.finish(prepared)
         return projected, prepared, active_capabilities
@@ -873,6 +883,13 @@ class Model:
                 raise DialectError(
                     f"request check {check.verifier!r} failed: {channel!r} absent"
                 )
+            if check.capability == "structured_output":
+                # Recheck the wire text. A permissive decoder may have
+                # discarded duplicate keys or accepted non-standard constants.
+                for index, text in enumerate(response.texts):
+                    path = f"choices[{index}]"
+                    if not isinstance(strict_json_loads(text, path), dict):
+                        raise OutputContractError(f"{path} is not a JSON object")
             # Presence is the only generic response postcondition.  In
             # particular, candidate availability is not observable separately
             # from a returned top-logprob position: a short position can be
