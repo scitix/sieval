@@ -3350,6 +3350,38 @@ tasks:
             "top_logprobs",
         }
 
+    def test_json_output_unknown_retains_response_time_verifier(
+        self, tmp_path: Path
+    ) -> None:
+        config_path = self._config(
+            tmp_path,
+            """
+models:
+  m:
+    name: org/unknown-model
+    dialect: openai_chat
+    args:
+      response_format:
+        type: json_object
+tasks:
+  chat:
+    class: fake.ChatTask
+    dataset:
+      class: fake.Dataset
+    model: m
+""",
+        )
+        session = EvalSession(config_path)
+        with patch("sieval.cli.session.resolve_task_class", return_value=self.ChatTask):
+            result = session.prepare_prelaunch()
+
+        plan = result.binding_plans["model:m"]
+        assert plan.pending_capabilities == {"structured_output"}
+        checks = result.deployment_plans["model:m"].request_checks
+        assert [(check.capability, check.verifier) for check in checks] == [
+            ("structured_output", "validate_response_channel")
+        ]
+
     @pytest.mark.anyio
     async def test_invalid_dialect_fails_before_model_setup(
         self, tmp_path: Path
