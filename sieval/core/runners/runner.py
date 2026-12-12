@@ -669,6 +669,7 @@ class TaskRunner:
         self._run_from: RunFrom | None = None
         # Why `plan_run` planned without the task's `setup()`; see it.
         self.setup_unreached: str | None = None
+        self.planned_identities: dict[str, str | None] = {}
         self._copied: list[Path] = []
         self._recorded: dict | None = None
         # The earliest grading stage whose recorded identity differs from this
@@ -2502,7 +2503,21 @@ class TaskRunner:
                 raise
             self.setup_unreached = f"{type(exc).__name__}: {exc}"
         try:
-            return await self._plan_run()
+            plan = await self._plan_run()
+            # Setup can resolve grader arguments. Collect before shutdown, using
+            # exactly the keys consumed by resume, never a hash of the YAML.
+            if self.setup_unreached is None:
+                inference = self._inference_identity()
+                self.planned_identities = {
+                    "data": self._dataset_identity().get("digest"),
+                    "preprocess": preprocess_key(self._preprocess_identity()),
+                    "inference": inference.get("digest") if inference else None,
+                    **{
+                        k: stage_key(v)
+                        for k, v in (self._grading_identities() or {}).items()
+                    },
+                }
+            return plan
         finally:
             await self._task.shutdown()
 

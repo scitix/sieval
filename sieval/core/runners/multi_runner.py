@@ -219,6 +219,10 @@ class MultiTaskRunner:
         self._output_dirs.add(runner.root_dir)
         return self
 
+    def planned_identities(self) -> dict[str, dict[str, str | None]]:
+        """Stage comparisons for the last read-only plan, by task."""
+        return {r._task.name: dict(r.planned_identities) for r in self._runners}
+
     async def plan_run(
         self, unstarted: Mapping[str, str] | None = None
     ) -> dict[str, RunPlan | Exception]:

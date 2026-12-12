@@ -1111,6 +1111,23 @@ async def _run_dry_run(
     # Every engine the run starts, judges included: what a caller deciding
     # whether the run needs GPUs at all reads.
     result["launches"] = sorted(set().union(*launches_by_group.values()))
+    if result["n_errors"] == 0:
+        from sieval.cli.cpu_plan import cpu_plan
+        from sieval.core.tasks.run_meta import digest
+
+        result["plan"] = cpu_plan(
+            loaded,
+            [g.group for g in groups],
+            roles=staged.roles if staged else {},
+            identities=record.stage_identities,
+            launches=launches_by_group,
+            artifacts={g.key: digest(g.plan_dicts) for g in groups},
+            work={
+                name: {"to_infer": p["to_infer"], "to_grade": p["to_grade"]}
+                for name, p in plans.items()
+                if not isinstance(p, Exception)
+            },
+        )
     return _with_mode(result, mode, record, planned=True)
 
 

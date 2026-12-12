@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Successful `sieval run --dry-run` reports a versioned CPU plan for external
+  schedulers. It includes the runner's actual stage identities, remaining work,
+  root bindings, context decisions and outstanding runtime checks.
+
 - Tasks can declare a candidate `token_budget` with `max_new_tokens`,
   `max_total_tokens` or both. The total counts the rendered prompt once per
   candidate and requires a reliable engine count. Use `reasoning.effort` or

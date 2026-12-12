@@ -71,11 +71,13 @@ class DryRunRecord:
     """What planning did per dataset and service, for the dry-run report."""
 
     datasets: dict[str, list[BuilderRead]] = field(default_factory=dict)
+    stage_identities: dict[str, dict[str, str | None]] = field(default_factory=dict)
     services: dict[str, ServiceCheck] = field(default_factory=dict)
 
     def merge(self, other: "DryRunRecord") -> None:
         """Add *other*, one serving group's; a service several groups check
         keeps every group's unreached tasks."""
+        self.stage_identities |= other.stage_identities
         self.datasets |= other.datasets
         for name, check in other.services.items():
             mine = self.services.get(name)
