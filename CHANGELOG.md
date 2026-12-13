@@ -7,11 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.19.1] - 2026-12-13
+
 ### Fixed
 
 - Local SGLang and vLLM launches now apply the declared native window when
   the engine recipe omits it. Previously a different checkpoint default could
-  cause a verified CPU plan to fail at startup before the first request.
+  cause a verified CPU plan to fail at startup before the first request (#333).
 
 ## [0.19.0] - 2026-12-13
 
@@ -894,6 +896,7 @@ Mainstream benchmarks registered in `sieval/meta/index.json`:
 - Project-wide preflight (`scripts/check_preflight.py`): links, deps, tasks, datasets, imports, examples, meta-index sync, version.
 - Tooling: `ruff`, `ty`, `mypy strict`, `pytest`.
 
+[0.19.1]: https://github.com/scitix/sieval/compare/v0.19.0...v0.19.1
 [0.19.0]: https://github.com/scitix/sieval/compare/v0.18.0...v0.19.0
 [0.18.0]: https://github.com/scitix/sieval/compare/v0.17.0...v0.18.0
 [0.17.0]: https://github.com/scitix/sieval/compare/v0.16.0...v0.17.0
