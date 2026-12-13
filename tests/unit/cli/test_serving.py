@@ -485,10 +485,9 @@ class TestPlanServingGroups:
                 {},
                 "extrapolate",
             ),
-            ({}, {}, "extrapolate"),
             ({}, {"json_model_override_args": '{"rope_scaling": {}}'}, "scaling"),
         ],
-        ids=["pinned-override", "recipe-window", "recipe-scaling"],
+        ids=["pinned-override", "recipe-scaling"],
     )
     def test_a_default_window_above_native_records_how_it_serves(
         self, model: dict[str, Any], engine: dict[str, Any], method: str
@@ -506,6 +505,22 @@ class TestPlanServingGroups:
             "window": 65536,
             "method": method,
             "native": 32768,
+        }
+
+    def test_recipe_above_native_cannot_hide_a_required_scaled_group(self) -> None:
+        model = {
+            "path": "/models/m",
+            "context": {
+                "native": 32768,
+                "max": 65536,
+                "scaling": {"json_model_override_args": '{"rope_scaling": {}}'},
+            },
+        }
+        config = _config({"short": _gen(100), "long": _gen(36000)}, model=model)
+        groups = plan_serving_groups(config, {"m": _plan(40960)})
+        assert {g.tasks: plan_window(g.plans["m"]) for g in groups} == {
+            ("short",): 32768,
+            ("long",): 65536,
         }
 
     def test_an_unknown_window_is_not_recorded(self) -> None:

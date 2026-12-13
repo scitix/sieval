@@ -326,7 +326,16 @@ def test_dataset_download_no_warning_without_data_dir_flag(tmp_path, monkeypatch
 
 
 def test_dataset_download_domain_filter(tmp_path):
+    # Mathematics now includes URL datasets. No domain filter test should
+    # depend on the reachability of a dataset host.
     with (
+        _pins_match(),
+        patch("sieval.cli.dataset.commands.verify_checksums", return_value=[]),
+        patch(
+            "sieval.datasets.downloaders.url.URLHandler.is_downloaded",
+            return_value=True,
+        ) as mock_url,
+        patch("sieval.datasets.downloaders.url.URLHandler.download") as fetch_url,
         patch(
             "sieval.datasets.downloaders.hf.HFHandler.is_downloaded", return_value=False
         ),
@@ -338,8 +347,8 @@ def test_dataset_download_domain_filter(tmp_path):
             ["download", "--domain", "Mathematics", "--data-dir", str(tmp_path)],
         )
         assert result.exit_code == 0
-        # Mathematics domain pilots: aime_2024, aime_2025, math_500
-        # aime_2024, aime_2025 are hf:, math_500 is hf: → 3 hf downloads expected
+        assert mock_url.called
+        fetch_url.assert_not_called()
         assert mock_hf.call_count >= 1
 
 
