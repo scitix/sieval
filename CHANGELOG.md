@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- Local SGLang and vLLM launches now apply the declared native window when
+  the engine recipe omits it. Previously a different checkpoint default could
+  cause a verified CPU plan to fail at startup before the first request.
+
 ## [0.19.0] - 2026-12-13
 
 ### Added

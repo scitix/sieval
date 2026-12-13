@@ -689,6 +689,24 @@ def plan_serving_groups(
     for root, plan in base_plans.items():
         context = parse_model_context(root, models.get(root, {}))
         native = context.native or _checkpoint_window(plan.checkpoint)
+        # A declared native window can differ from the checkpoint default.
+        # Materialize it on every unspecified role before checking task fit
+        # so the launch, inference identity and live binding agree.
+        if (
+            context.native is not None
+            and (param := CONTEXT_PARAMS.get(plan.backend)) is not None
+            and plan_window(plan) is None
+        ):
+            plan = dataclasses.replace(
+                plan,
+                assignments=tuple(
+                    dataclasses.replace(
+                        role,
+                        engine_params={param: context.native, **role.engine_params},
+                    )
+                    for role in plan.assignments
+                ),
+            )
         window = served_window(plan, native)
         pinned = _explicit_window(root, models.get(root, {}), plan.backend)
         # A GPU recipe is a default, not permission for an unscaled SGLang
