@@ -691,6 +691,18 @@ def plan_serving_groups(
         native = context.native or _checkpoint_window(plan.checkpoint)
         window = served_window(plan, native)
         pinned = _explicit_window(root, models.get(root, {}), plan.backend)
+        # A GPU recipe is a default, not permission for an unscaled SGLang
+        # launch above the checkpoint limit. Partition against the same
+        # window the default engine can actually start with.
+        if (
+            plan.backend == "sglang"
+            and pinned is None
+            and native is not None
+            and window is not None
+            and _window_method(plan, window, native) == "extrapolate"
+        ):
+            plan = with_window(plan, native, {})
+            window = native
         raise_to_native = False
         scaled: list[str] = []
         for task_name in served[root]:
