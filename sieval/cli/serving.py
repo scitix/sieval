@@ -251,6 +251,7 @@ class SessionServing:
 
     tasks: frozenset[str] | None = None
     group: str | None = None
+    checked_plan: tuple[Mapping[str, Any], str] | None = None
     infer_plans_file: str = "infer_plans.yaml"
     recipes: Mapping[str, Any] = field(default_factory=dict)
     barriers: tuple[str, ...] = ()

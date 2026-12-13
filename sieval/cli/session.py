@@ -5545,6 +5545,18 @@ class EvalSession:
             )
             if evidence:
                 logger.info("Scoring readiness: {}", evidence)
+            if self._serving.checked_plan is not None:
+                from sieval.cli.cpu_plan import verify_session
+
+                verify_session(
+                    *self._serving.checked_plan,
+                    group=self._serving.group,
+                    tasks=self._serving.tasks,
+                    models=self.models,
+                    window=self._context_limit_for,
+                    scoring=evidence,
+                    unlaunched=self._unlaunched_roots,
+                )
         await run_sync(self._setup_datasets)
         await run_sync(self._setup_tasks)
 
