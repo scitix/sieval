@@ -1253,6 +1253,7 @@ async def _run_all(
     keep_logs: int | None = None,
     cli_model: CliModel | None = None,
     serving_group: str | None = None,
+    plan_digest: str | None = None,
 ) -> dict[str, object]:
     """Orchestrate: start services -> run eval -> stop services.
 
@@ -1278,6 +1279,30 @@ async def _run_all(
         Report dict from arun_session (task_name → report string).
     """
     configure_logging(verbose)
+
+    checked_plan = None
+    if plan_digest is not None:
+        # Rebuild from the mounted artifacts. A report in a writable workspace
+        # is not a trusted source of either the plan or its expected digest.
+        report = await _run_dry_run(
+            config_path,
+            resume=resume,
+            model=model,
+            result_dir=result_dir,
+            deterministic=deterministic,
+            cli_model=cli_model,
+            serving_group=serving_group,
+        )
+        plan_data = cast(dict[str, Any] | None, report.get("plan"))
+        if (
+            report.get("n_errors") != 0
+            or not isinstance(plan_data, dict)
+            or plan_data.get("input_digest") != plan_digest
+        ):
+            raise ValueError(
+                "CPU plan digest mismatch; preview the current inputs again"
+            )
+        checked_plan = (plan_data, plan_digest)
 
     parsed = load_eval_config(config_path)
     if not isinstance(parsed, dict):
@@ -1414,6 +1439,7 @@ async def _run_all(
                     engines,
                     resume=True if continuing else resume,
                     stop_override=segment_stop,
+                    checked_plan=checked_plan,
                     # A model that starts at a barrier outlives one group's
                     # run only while another group still needs it.
                     keep_spanning=last_segment
@@ -1596,6 +1622,7 @@ async def _run_group(
     keep_spanning: bool,
     spanning_segment: bool,
     reports: dict[str, object],
+    checked_plan: tuple[Mapping[str, Any], str] | None = None,
     **session: Any,
 ) -> tuple[dict[str, EngineExit], dict[str, int]]:
     """Run one serving group's session into *reports*, starting and stopping
@@ -1673,7 +1700,9 @@ async def _run_group(
                 await engines.start(group.names[root], plan, commands, auto=auto(root))
                 watches.start(root, engines.launched[group.names[root]])
 
-    serving = dataclasses.replace(serving, on_barrier=on_barrier)
+    serving = dataclasses.replace(
+        serving, on_barrier=on_barrier, checked_plan=checked_plan
+    )
     unlaunched = set(group.prepared) - set(realized)
     session_call = functools.partial(
         arun_session,
@@ -1880,6 +1909,13 @@ def register_run_command(app: typer.Typer) -> None:
                 ),
             ),
         ] = None,
+        plan_digest: Annotated[
+            str | None,
+            typer.Option(
+                "--plan-digest",
+                help="Require the dry run plan.input_digest before launch.",
+            ),
+        ] = None,
         serving_group: Annotated[
             str | None,
             typer.Option(
@@ -1936,6 +1972,10 @@ def register_run_command(app: typer.Typer) -> None:
             dry_mode = dry_run_mode(mode or DEFAULT_DRY_RUN_MODE)
         except ValueError as exc:
             raise typer.BadParameter(str(exc), param_hint="--mode") from exc
+        if dry_run and plan_digest is not None:
+            raise typer.BadParameter(
+                "use with execution only", param_hint="--plan-digest"
+            )
         if dry_run:
 
             async def _go_dry() -> dict[str, object]:
@@ -1993,6 +2033,7 @@ def register_run_command(app: typer.Typer) -> None:
                 keep_logs=keep_logs,
                 cli_model=cli_model,
                 serving_group=serving_group,
+                plan_digest=plan_digest,
             )
 
         try:

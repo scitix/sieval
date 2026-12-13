@@ -721,7 +721,15 @@ from `feedback` is not counted, since the plan cannot know it.
 
 #### Binding a CPU plan
 
-Keep the expected `plan.input_digest` outside the artifact, then call
+For the CLI, save `plan.input_digest` from a successful dry run. Add
+`--plan-digest SHA256` to the execution command, with the full `sha256:…`
+value and the same inputs, resume state and group selection. The CLI rebuilds
+the plan before launching engines and rejects a mismatch. Before the first
+sample it checks each active group against the bound deployments. An engine
+that has no remaining work needs no probe. A total token limit still requires
+a successful count on every request.
+
+For a programmatic check, keep the expected digest outside the artifact and call
 `sieval.cli.cpu_plan.verify_plan(plan, facts, expected_digest=expected)`
 before scheduling work against the prepared engines. Key facts by group
 and model root. Supply measured values for every required field listed in

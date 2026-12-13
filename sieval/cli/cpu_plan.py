@@ -3,8 +3,11 @@
 AI-Generated Code - GPT-6 (OpenAI)
 """
 
-from collections.abc import Mapping, Sequence
-from typing import Any
+from collections.abc import Callable, Mapping, Sequence
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from sieval.core.models.model import Model
 
 from sieval.cli.resolution import config_task_candidates
 from sieval.cli.serving import ServingGroup, task_context_needs
@@ -202,6 +205,7 @@ def verify_plan(
     facts: Mapping[str, Mapping[str, Mapping[str, Any]]],
     *,
     expected_digest: str,
+    active_group: str | None = None,
 ) -> None:
     """Check the frozen artifact and actual per-group root facts before work."""
     if (
@@ -215,13 +219,30 @@ def verify_plan(
         != expected_digest
     ):
         raise ValueError("CPU plan digest mismatch")
+    if active_group is not None and not any(
+        group["key"] == active_group for group in plan["groups"]
+    ):
+        raise ValueError("unknown CPU plan group")
     for check in plan["pending_checks"]:
+        if active_group is not None and active_group != check["group"]:
+            continue
         key = check["root"]
         actual = facts.get(check["group"], {}).get(key)
         if not isinstance(actual, Mapping):
             raise ValueError(f"missing binding for {key}")
+        if active_group is not None and actual.get("unlaunched") is True:
+            selected = next(g for g in plan["groups"] if g["key"] == active_group)
+            if not selected["roots"][key]["launch"]:
+                continue
         for field, want in check["required"].items():
             value = actual.get(field)
+            if (
+                field == "prefix_cache_enabled"
+                and want is False
+                and value is None
+                and actual.get("verified_prompt_scores") is True
+            ):
+                continue
             if (
                 field == "max_top_logprobs"
                 and type(value) is int
@@ -230,3 +251,62 @@ def verify_plan(
                 continue
             if type(value) is not type(want) or value != want:
                 raise ValueError(f"{key}: missing or conflicting {field}")
+
+
+def verify_session(
+    plan: Mapping[str, Any],
+    expected_digest: str,
+    *,
+    group: str | None,
+    tasks: frozenset[str] | None,
+    models: Mapping[str, "Model"],
+    window: Callable[[str], int | None],
+    scoring: Mapping[str, Any],
+    unlaunched: frozenset[str],
+) -> None:
+    """Check each live root after reconciliation and before starting runners."""
+    from sieval.core.models.budget import COUNTING_ENGINES
+
+    entry = next((g for g in plan["groups"] if g["key"] == group), None)
+    if group is None or entry is None or set(entry["tasks"]) != tasks:
+        raise ValueError("CPU plan task selection changed")
+    actual: dict[str, dict[str, Any]] = {}
+    for key, root in entry["roots"].items():
+        if key in unlaunched:
+            if root["launch"]:
+                raise ValueError(f"{key}: planned deployment did not start")
+            actual[key] = {"unlaunched": True}
+            continue
+        if key not in models:
+            raise ValueError(f"missing binding for {key}")
+        model = models[key]
+        deployment = model.deployment
+        facts = deployment.facts
+        engine = deployment.engine.engine_id
+        width = facts.max_top_logprobs
+        scored = False
+        for evidence in scoring.values():
+            if evidence["deployment"] != deployment.fingerprint:
+                continue
+            for check in evidence["checks"]:
+                if "prompt_positions" in check:
+                    scored = True
+                if "observed" in check and width != -1:
+                    width = max(width or 0, check["observed"])
+        actual[key] = {
+            "engine": engine,
+            "dialect": model.dialect_id,
+            "window": facts.context_tokens
+            if facts.context_tokens is not None
+            else window(key),
+            "prefix_cache_enabled": facts.prefix_cache_enabled,
+            "verified_prompt_scores": scored,
+            "max_top_logprobs": width,
+            # Capability only. The request path still requires a successful
+            # tokenization of each rendered request for max_total_tokens.
+            "counts_prompt": engine in COUNTING_ENGINES
+            and facts.tokenizer_available is not False,
+        }
+    verify_plan(
+        plan, {group: actual}, expected_digest=expected_digest, active_group=group
+    )
