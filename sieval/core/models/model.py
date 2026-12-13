@@ -807,6 +807,8 @@ class Model:
         projected: Request,
         prepared: PreparedRequest,
         active_capabilities: frozenset[str],
+        *,
+        prompt_tokens: int | None = None,
     ) -> Response:
         """Send what :meth:`_prepare` prepared, and check what came back."""
 
@@ -819,7 +821,11 @@ class Model:
             limiters=self._request_log_limiters(),
         ) as call:
             tokens = (
-                budget.weight(projected.sampling.n, projected.sampling.max_tokens)
+                budget.weight(
+                    projected.sampling.n,
+                    projected.sampling.max_tokens,
+                    prompt_tokens=prompt_tokens,
+                )
                 if budget is not None
                 else None
             )
@@ -1006,7 +1012,7 @@ class Model:
             )
         try:
             with request_timeout_scope(timeout):
-                response = await self._send(*prepared)
+                response = await self._send(*prepared, prompt_tokens=prompt_tokens)
             output = response_to_model_output(self.meta(), response)
         except Exception as exc:
             message = context_overflow_message(exc) if scope.model is self else None

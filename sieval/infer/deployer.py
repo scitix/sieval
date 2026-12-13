@@ -890,16 +890,24 @@ class SglangLoadProbe:
         ranks = payload.get("loads") if isinstance(payload, Mapping) else None
         if not isinstance(ranks, list):
             return None
-        ranks = [r for r in ranks if isinstance(r, Mapping)]
         if not ranks:
             return None
         waiting, usage = 0, 0.0
         for rank in ranks:
+            if not isinstance(rank, Mapping):
+                return None
             w, u = rank.get("num_waiting_reqs"), rank.get("token_usage")
-            if isinstance(w, int) and not isinstance(w, bool):
-                waiting += w
-            if isinstance(u, int | float) and not isinstance(u, bool):
-                usage = max(usage, float(u))
+            # A partial response must not count towards recovery.
+            if (
+                type(w) is not int
+                or w < 0
+                or not isinstance(u, int | float)
+                or isinstance(u, bool)
+                or not 0 <= u <= 1
+            ):
+                return None
+            waiting += w
+            usage = max(usage, float(u))
         return EngineLoad(waiting=waiting, token_usage=usage)
 
     async def aclose(self) -> None:

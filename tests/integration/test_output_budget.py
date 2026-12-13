@@ -411,3 +411,27 @@ async def test_plugin_ceiling_without_declared_window_remains_exact(tmp_path, wi
     await arun_session(path)
     assert engine.sent == dict.fromkeys(PROMPT_TOKENS, CEILING)
     assert not engine.counted
+
+
+@pytest.mark.anyio
+async def test_admission_sees_the_rendered_count_and_final_ceiling(
+    tmp_path: Path, wire: _Wire, monkeypatch: pytest.MonkeyPatch
+) -> None:  # noqa: F811
+    from sieval.core.models.admission import KVAdmissionBudget
+    from sieval.core.models.deployment import ConnectionPool
+
+    class Spy(KVAdmissionBudget):
+        def weight(self, n, max_tokens, *, prompt_tokens=None):
+            seen.append((n, prompt_tokens, max_tokens))
+            return super().weight(n, max_tokens, prompt_tokens=prompt_tokens)
+
+    seen = []
+    budget = Spy(10000, context=WINDOW)
+
+    async def admission(_pool):
+        return budget
+
+    monkeypatch.setattr(ConnectionPool, "admission", admission)
+    wire.before = _Engine()
+    await arun_session(_config(tmp_path))
+    assert sorted(seen) == [(1, 100, 2048), (1, 3000, 1080)]

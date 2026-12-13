@@ -80,6 +80,9 @@ ceiling of 16 calls within that root and enables load feedback on asyncio.
 An active root samples even without waiters. Two queued readings or one
 reading at 95% KV usage halve the admission budget. Existing work drains.
 Three healthy readings restore 10% of the original pool at a time.
-Three missing readings restore static admission. The request ceiling and
-static KV reservation rules always apply. Plain `auto` keeps its original
+Three missing readings restore static admission. Incomplete rank telemetry
+counts as missing. Each sequence reserves its counted prompt plus the final
+output limit, bounded by the context window. If sizing did not count the
+prompt or there is no output limit, it reserves a full window. The request
+ceiling still applies. Plain `auto` keeps its original
 behavior. No capacity is coordinated across separate processes.
