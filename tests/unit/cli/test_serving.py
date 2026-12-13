@@ -234,6 +234,38 @@ class TestPlanServingGroups:
         assert group.tasks == ("a", "b")
         assert group.windows["a"] == ServedWindow(DEFAULT_GROUP, 32768)
 
+    @pytest.mark.parametrize(
+        ("backend", "param"), [("sglang", "context_length"), ("vllm", "max_model_len")]
+    )
+    def test_declared_native_is_launched_even_if_the_task_fits(
+        self, tmp_path: Path, backend: str, param: str
+    ) -> None:
+        (tmp_path / "config.json").write_text('{"max_position_embeddings":262144}')
+        model = {"path": str(tmp_path), "context": {"native": 40000}}
+        plan = _plan(None, backend=backend, checkpoint=str(tmp_path))
+        config = _config({"short": _gen(32768)}, model=model)
+        (group,) = plan_serving_groups(config, {"m": plan})
+        launch = group.plans["m"]
+        assert group.windows["short"].window == plan_window(launch) == 40000
+        assert launch.assignments[0].engine_params[param] == 40000
+        assert plan_window(plan) is None
+
+    def test_declaration_does_not_replace_a_role_recipe(self) -> None:
+        plan = _plan(32768)
+        prefill = dataclasses.replace(plan.assignments[0], role=WellKnownRole.PREFILL)
+        decode = dataclasses.replace(
+            _plan(None).assignments[0], role=WellKnownRole.DECODE
+        )
+        mixed = dataclasses.replace(plan, assignments=(prefill, decode))
+        config = _config(
+            {"short": _gen(1024)},
+            model={"path": "/models/m", "context": {"native": 40000}},
+        )
+        (group,) = plan_serving_groups(config, {"m": mixed})
+        roles = group.plans["m"].assignments
+        assert [r.engine_params["context_length"] for r in roles] == [32768, 40000]
+        assert group.windows["short"].window == 32768
+
     def test_need_within_native_raises_the_shared_plan(self) -> None:
         config = _config(
             {"short": _gen(1024), "long": _gen(36000)},
