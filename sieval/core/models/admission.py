@@ -57,7 +57,9 @@ class KVAdmissionBudget:
     def total_tokens(self) -> int:
         return self._capacity
 
-    def weight(self, n: int, max_tokens: int | None) -> int:
+    def weight(
+        self, n: int, max_tokens: int | None, *, prompt_tokens: int | None = None
+    ) -> int:
         """Tokens a request of *n* sequences up to *max_tokens* reserves."""
         _at_least("n", n)
         if max_tokens is None:
@@ -173,6 +175,24 @@ class AdaptiveKVAdmissionBudget(KVAdmissionBudget):
         self._last_poll = -math.inf
         #: Times the engine turned congested at a read.
         self.held_back = 0
+
+    def weight(
+        self, n: int, max_tokens: int | None, *, prompt_tokens: int | None = None
+    ) -> int:
+        """Charge the rendered prompt and final limit for each sequence.
+
+        Only capped auto opts in. Never rely on prefix sharing, or on fixed
+        headroom covering an unmeasured long prompt.
+        """
+        if not self.feedback:
+            return super().weight(n, max_tokens)
+        _at_least("n", n)
+        if prompt_tokens is None or max_tokens is None:
+            return n * self._context
+        return n * min(
+            self._context,
+            _at_least("prompt_tokens", prompt_tokens, minimum=0) + max_tokens,
+        )
 
     @property
     def congested(self) -> bool:

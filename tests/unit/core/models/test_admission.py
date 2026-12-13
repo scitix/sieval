@@ -501,3 +501,16 @@ async def test_feedback_observes_without_waiters_and_does_not_cancel_work():
     await budget.aclose()
     assert probe.closed
     assert budget._sampler is None
+
+
+@pytest.mark.parametrize("n", [1, 4, 8])
+def test_capped_auto_counts_each_sequence_with_the_final_limit(n):
+    b = AdaptiveTokenBudget(
+        8192, context=4096, headroom=256, probe=_Probe(_FREE), feedback=True
+    )
+    assert b.weight(n, 1080, prompt_tokens=3000) == 4080 * n
+    assert b.weight(n, 2048, prompt_tokens=100) == 2148 * n
+    assert b.weight(n, None, prompt_tokens=100) == 4096 * n
+    assert b.weight(n, 2048) == 4096 * n
+    legacy = AdaptiveTokenBudget(8192, context=4096, headroom=256, probe=_Probe(_FREE))
+    assert legacy.weight(n, 2048, prompt_tokens=100) == 2304 * n

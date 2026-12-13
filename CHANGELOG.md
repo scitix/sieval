@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Capped auto admission uses the rendered prompt count and effective output
+  limit. It reserves a full window for unknown lengths and treats incomplete
+  rank readings as missing.
+
 - Input scoring gets an isolated cache-off launch when needed. vLLM plans
   respect declared logprob breadth. Runtime readiness checks can send small
   scoring probes before evaluation when instance facts are missing.

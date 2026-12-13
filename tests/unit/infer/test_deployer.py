@@ -1876,3 +1876,24 @@ class TestSglangLoadProbe:
     async def test_no_answer_is_none(self) -> None:
         load, _ = await self._probe({})
         assert load is None
+
+    @pytest.mark.parametrize(
+        "bad_rank",
+        [
+            None,
+            {},
+            {"num_waiting_reqs": -1, "token_usage": 0.1},
+            {"num_waiting_reqs": 0, "token_usage": True},
+            {"num_waiting_reqs": 0, "token_usage": -0.2},
+        ],
+    )
+    @pytest.mark.anyio
+    async def test_partial_telemetry_is_not_a_healthy_sample(self, bad_rank):
+        load, _ = await self._probe(
+            {
+                "/v1/loads": {
+                    "loads": [{"num_waiting_reqs": 0, "token_usage": 0.1}, bad_rank]
+                }
+            }
+        )
+        assert load is None
