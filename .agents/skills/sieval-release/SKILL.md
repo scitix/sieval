@@ -1,6 +1,6 @@
 ---
 name: sieval-release
-description: Release a new version of sieval — run deep preflight, update CHANGELOG and Dockerfile, tag, and push. Use when asked to cut, ship, or tag a release. Takes a semantic version number.
+description: Release a new version of sieval — run deep preflight, update CHANGELOG and Dockerfile, push the tag, then publish and verify the GitHub Release. Use when asked to cut, ship, or tag a release. Takes a semantic version number.
 ---
 
 # SiEval Release
@@ -151,7 +151,60 @@ git push origin main
 git push origin vX.Y.Z
 ```
 
-Report final state: version, tag, commit hash.
+### 6. Publish and verify the GitHub Release
+
+A pushed tag alone leaves GitHub's Releases page and Latest pointer unchanged.
+Use the merged release commit for `release_sha`. For a backfill, use the
+original release commit and set `latest=false` for a superseded version.
+Never move the tag or create a second release commit to repair publication.
+
+```bash
+set -euo pipefail
+repo=scitix/sieval
+tag=vX.Y.Z
+release_sha=$(git rev-parse "$tag^{commit}") # compare with the reviewed merge SHA
+latest=true
+test "$release_sha" = "$(git rev-parse HEAD)" # run at the reviewed release commit
+test "$(gh api "repos/$repo/commits/$tag" --jq .sha)" = "$release_sha"
+git show "$tag:CHANGELOG.md"
+previous_latest=$(gh api "repos/$repo/releases/latest" --jq .tag_name)
+if response=$(gh api --include "repos/$repo/releases/tags/$tag"); then
+  echo "Release exists. Skip creation and verify it."
+else
+  test "$(awk 'NR == 1 { print $2 }' <<< "$response")" = 404
+  echo "No release yet. Prepare the notes."
+fi
+```
+
+If the release exists, skip creation and verify it below. Only a confirmed
+missing release (HTTP 404 on the release after verifying the tag) permits
+creation. Stop on authentication or network errors. Prepare `notes.md` from
+the matching tagged changelog section alone. Include relevant compatibility,
+migration and known-issue notes. Review the rendered Markdown before publishing.
+
+```bash
+test "$(awk 'NR == 1 { print $2 }' <<< "$response")" = 404
+test -s notes.md
+gh release create "$tag" --repo "$repo" --verify-tag --title "$tag" \
+  --notes-file notes.md --latest="$latest"
+```
+
+Read back the published release, including on a resumed run. Compare its body
+with the reviewed notes. For a backfill, verify that Latest stayed on the
+previously recorded stable release.
+
+```bash
+gh api "repos/$repo/releases/tags/$tag" \
+  --jq '{tag_name, html_url, published_at, draft, prerelease, body}'
+expected=$previous_latest
+if [ "$latest" = true ]; then expected=$tag; fi
+test "$(gh api "repos/$repo/releases/latest" --jq .tag_name)" = "$expected"
+```
+
+Require the exact tag, a publication timestamp, non-draft and non-prerelease
+status, and the expected Latest tag. Report the version, tag, verified commit
+SHA, release URL and Latest tag. If publication or verification fails, report
+the incomplete step and resume here after correction.
 
 ## Notes
 
