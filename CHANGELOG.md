@@ -7,10 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.19.0] - 2026-12-13
+
 ### Added
 
+- Request diagnostics separate HTTP phases and event-loop delay (#322).
+  Capped auto admission samples engine load independently (#324, #329).
+- Responses requests can require evidence of the selected reasoning effort
+  in the terminal reply (#325).
+
 - `sieval run --plan-digest` checks the selected dry run before launch
-  and verifies group membership and live model bindings before evaluation.
+  and verifies group membership and live model bindings before evaluation (#330).
 
 - Capped auto admission uses the rendered prompt count and effective output
   limit. It reserves a full window for unknown lengths and treats incomplete
@@ -18,29 +25,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 - Input scoring gets an isolated cache-off launch when needed. vLLM plans
   respect declared logprob breadth. Runtime readiness checks can send small
-  scoring probes before evaluation when instance facts are missing.
+  scoring probes before evaluation when instance facts are missing (#328).
 
 - Successful `sieval run --dry-run` reports a versioned CPU plan for external
   schedulers. It includes the runner's actual stage identities, remaining work,
-  root bindings, context decisions and outstanding runtime checks.
+  root bindings, context decisions and outstanding runtime checks (#327).
 
 - Tasks can declare a candidate `token_budget` with `max_new_tokens`,
   `max_total_tokens` or both. The total counts the rendered prompt once per
   candidate and requires a reliable engine count. Use `reasoning.effort` or
   `reasoning.budget_tokens` independently. Explicit request limits remain
-  exact. Existing `OutputBudget` declarations retain their inference identity.
+  exact. Existing `OutputBudget` declarations retain their inference identity (#326).
 
 ### Fixed
+
+- Buffered streams yield to other requests. Pending inference awaiting
+  feedback is bounded, limiting client-side stalls (#323).
 
 - Explicit `json_object` requests on endpoints without a model profile now
   validate every returned choice as a strict JSON object. Unverified
   `json_schema` requests are refused before sending. This does not enable
-  JSON mode by default.
-- **Provider responses accept additive metadata (#319).** OpenAI Responses, Anthropic Messages, Google GenAI and Google Interactions validate the fields they consume without rejecting unrelated response fields. Native continuation payloads retain provider metadata. Anthropic and Interactions streams ignore unknown event types while still requiring valid terminal events and rejecting malformed known events. Unknown content types and invalid known field values remain errors.
-- **Responses assistant phases select the final answer (#319).** `commentary` stays in native conversation history but is excluded from answer text, citations and logprobs; `final_answer`, an absent phase and `null` retain ordinary answer semantics. Both phases are replayed on continuation, including responses without reasoning. Invalid phases and phases on non-assistant history are rejected.
+  JSON mode by default (#321).
+- **Provider responses accept additive metadata (#319, #320).** OpenAI Responses, Anthropic Messages, Google GenAI and Google Interactions validate the fields they consume without rejecting unrelated response fields. Native continuation payloads retain provider metadata. Anthropic and Interactions streams ignore unknown event types while still requiring valid terminal events and rejecting malformed known events. Unknown content types and invalid known field values remain errors.
+- **Responses assistant phases select the final answer (#319, #320).** `commentary` stays in native conversation history but is excluded from answer text, citations and logprobs; `final_answer`, an absent phase and `null` retain ordinary answer semantics. Both phases are replayed on continuation, including responses without reasoning. Invalid phases and phases on non-assistant history are rejected.
 
 - Unscaled SGLang recipe defaults respect the native window before tasks
-  are grouped. Explicit overrides and scaled recipes remain distinct.
+  are grouped. Explicit overrides and scaled recipes remain distinct (#331).
 
 ### Changed
 
@@ -878,6 +888,7 @@ Mainstream benchmarks registered in `sieval/meta/index.json`:
 - Project-wide preflight (`scripts/check_preflight.py`): links, deps, tasks, datasets, imports, examples, meta-index sync, version.
 - Tooling: `ruff`, `ty`, `mypy strict`, `pytest`.
 
+[0.19.0]: https://github.com/scitix/sieval/compare/v0.18.0...v0.19.0
 [0.18.0]: https://github.com/scitix/sieval/compare/v0.17.0...v0.18.0
 [0.17.0]: https://github.com/scitix/sieval/compare/v0.16.0...v0.17.0
 [0.16.0]: https://github.com/scitix/sieval/compare/v0.15.7...v0.16.0
