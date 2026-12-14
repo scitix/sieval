@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     from sieval.core.models.model import Model
 
+from sieval.cli.placement import scoring_targets
 from sieval.cli.resolution import config_task_candidates
 from sieval.cli.serving import ServingGroup, task_context_needs
 from sieval.core.models.constraints import (
@@ -275,16 +276,6 @@ def scheduling_facts(
             context = entry["context"]
             if context and context["window"] is not None:
                 contexts[task] = context
-            if root in service_roots and entry["input_scoring"] and engine == "sglang":
-                if group["roots"][root]["dialect"] != "sglang_native":
-                    raise ValueError(
-                        f"{task}: scoring input on SGLang requires sglang_native"
-                    )
-                flag = CACHE["sglang"].disable
-                if any("--" + flag.replace("_", "-") not in argv for argv in commands):
-                    raise ValueError(
-                        f"{task}: scoring input on SGLang needs {flag} on each replica"
-                    )
         names = sorted(group["tasks"])
         serving[key] = {
             "tasks": names,
@@ -300,6 +291,7 @@ def scheduling_facts(
     if not tasks:
         raise ValueError("empty CPU plan")
     return {
+        "targets": scoring_targets(plan, service_roots, engine, commands),
         "digest": plan["input_digest"],
         "tasks": tasks,
         "serving": serving,

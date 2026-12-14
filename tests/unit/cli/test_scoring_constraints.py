@@ -251,3 +251,93 @@ def test_schedule_enforces_only_the_selected_service():
     sign()
     with pytest.raises(ValueError, match="to_infer"):
         scheduling_facts(plan)
+
+
+def _endpoint_plan(engine, *, infer=1):
+    from sieval.cli.cpu_plan import cpu_plan
+
+    tasks = {"score": {"class": SCORING}, "gen": _gen(12)}
+    if engine == "vllm":
+        tasks["wide"] = {"class": "sieval.tasks.MMLUFewShotCLPTask"}
+    cfg = _config(tasks)
+    dialect = "sglang_native" if engine == "sglang" else "openai_completions"
+    cfg["models"]["m"] = {
+        "engine": engine,
+        "dialect": dialect,
+        "api_base": "http://example.invalid",
+    }
+    return cpu_plan(
+        cfg,
+        plan_serving_groups(cfg, {}),
+        roles={},
+        identities={},
+        launches={},
+        artifacts={},
+        dialects={"m": dialect},
+        work={k: {"to_infer": infer, "to_grade": 1} for k in tasks},
+    )
+
+
+@pytest.mark.parametrize(
+    "engine,flag",
+    [("sglang", "--disable-radix-cache"), ("vllm", "--no-enable-prefix-caching")],
+)
+def test_scoring_target_uses_one_service_or_fixed_endpoint(engine, flag):
+    import copy
+
+    from sieval.cli.cpu_plan import scheduling_facts
+
+    plan = _endpoint_plan(engine)
+    original = copy.deepcopy(plan)
+    (fixed,) = scheduling_facts(plan)["targets"]
+    assert fixed["kind"] == "endpoint" and "replicas_checked" not in fixed
+    assert "input_scoring" in fixed["checks"]
+    with pytest.raises(ValueError, match="missing Service launch"):
+        scheduling_facts(plan, service_roots=["m"], engine=engine)
+    good = [flag] + (["--max-logprobs=100"] if engine == "vllm" else [])
+    for bad in ([], [flag + "=false"], [*good, flag], ["--", *good]):
+        with pytest.raises(ValueError, match="replica 2"):
+            scheduling_facts(
+                plan, commands=[good, bad], service_roots=["m"], engine=engine
+            )
+    (target,) = scheduling_facts(
+        plan, commands=[good, good], service_roots=["m"], engine=engine
+    )["targets"]
+    assert target["replicas_checked"] == 2 and target["kind"] == "service"
+    assert target["tasks"] == fixed["tasks"]
+    assert target["params"] == fixed["params"]
+    assert plan == original
+    assert (
+        scheduling_facts(
+            _endpoint_plan(engine, infer=0), service_roots=["m"], engine=engine
+        )["targets"]
+        == []
+    )
+
+
+def test_vllm_service_breadth_conflicts_and_missing_values():
+    from sieval.cli.cpu_plan import scheduling_facts
+
+    plan = _endpoint_plan("vllm")
+
+    def read(*args):
+        return scheduling_facts(
+            plan,
+            service_roots=["m"],
+            engine="vllm",
+            commands=[["--no-enable-prefix-caching", *args]],
+        )
+
+    for args in (
+        [],
+        ["--max-logprobs"],
+        ["--max_logprobs=99"],
+        ["--max-logprobs=100", "--max-logprobs=50"],
+        ["--max-logprobs=100", "--enable-prefix-caching"],
+    ):
+        with pytest.raises(ValueError, match="replica 1"):
+            read(*args)
+    for value in ("100", "101", "-1"):
+        assert (
+            read("--max-logprobs", value)["targets"][0]["params"]["max_logprobs"] == 100
+        )
