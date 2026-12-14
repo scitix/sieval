@@ -7,9 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.21.0] - 2026-12-14
+
 ### Added
 
-- Candidate GPU images can check warm-cache prompt coverage and top-logprob breadth with paired engine launches.
+- The v2 plan reader reports active scoring targets and required launch
+  parameters for local launches, managed Services and fixed endpoints.
+  A shared Service keeps one target for generation and scoring. Fully
+  reused inference does not require a scoring engine (#341).
+- Candidate GPU images can check prompt coverage with a warm cache and
+  top-logprob breadth using paired engine launches (#340).
+
+### Changed
+
+- Managed scoring requires explicit launch evidence for every replica.
+  SGLang requires its native frontend and disabled radix caching for input
+  scoring. vLLM requires disabled prefix caching for input scoring and a
+  sufficient logprob limit when requested. Conflicting or missing flags
+  stop placement. The CPU plan stays at v2 and the result schema at 2
+  (#341).
 
 ## [0.20.0] - 2026-12-14
 
@@ -925,6 +941,7 @@ Mainstream benchmarks registered in `sieval/meta/index.json`:
 - Project-wide preflight (`scripts/check_preflight.py`): links, deps, tasks, datasets, imports, examples, meta-index sync, version.
 - Tooling: `ruff`, `ty`, `mypy strict`, `pytest`.
 
+[0.21.0]: https://github.com/scitix/sieval/compare/v0.20.0...v0.21.0
 [0.20.0]: https://github.com/scitix/sieval/compare/v0.19.1...v0.20.0
 [0.19.1]: https://github.com/scitix/sieval/compare/v0.19.0...v0.19.1
 [0.19.0]: https://github.com/scitix/sieval/compare/v0.18.0...v0.19.0
