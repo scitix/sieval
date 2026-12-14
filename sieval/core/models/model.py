@@ -38,6 +38,7 @@ from ._legacy_bridge import (
 )
 from ._shared import named_json_value
 from ._strict_json import strict_json_loads
+from .admission import AdaptiveKVAdmissionBudget
 from .budget import (
     COUNTING_ENGINES,
     BudgetOverflowError,
@@ -52,6 +53,7 @@ from .capabilities import (
     Capability,
     RequestDefaults,
 )
+from .connection_factory import AsyncHTTPJSONConnection
 from .deployment import (
     BINDING_RESOURCE_KEYS,
     ConnectionPool,
@@ -809,11 +811,24 @@ class Model:
         active_capabilities: frozenset[str],
         *,
         prompt_tokens: int | None = None,
+        count_attempted: bool = False,
     ) -> Response:
         """Send what :meth:`_prepare` prepared, and check what came back."""
 
         # Before observe_call reads the limiters, so a pending budget is logged.
         budget = await self._pool.admission()
+        # Count outside the generation log so tokenization is never a retry.
+        if (
+            isinstance(budget, AdaptiveKVAdmissionBudget)
+            and projected.sampling.max_tokens is not None
+            and prompt_tokens is None
+            and not count_attempted
+        ):
+            # Bound auxiliary I/O separately. Release the count slot before
+            # queueing for KV, even if the engine did not return a count.
+            async with budget.count_slots, self._pool.acquire(self._limiter):
+                with anyio.move_on_after(5):
+                    prompt_tokens = await self._count_prompt_tokens(prepared)
         with observe_call(
             model_meta=self.meta,
             model=self._request_log_model(),
@@ -973,12 +988,29 @@ class Model:
         prompt_tokens: int | None = None
         budget: dict[str, JSONValue] | None = None
         ceiling = req.sampling.max_tokens
-        if sizing is not None and ceiling is not None:
-            prompt_tokens = await self._count_prompt_tokens(prepared[1])
-            if prompt_tokens is None and sizing.max_total_tokens is not None:
-                raise BudgetOverflowError(
-                    "max_total_tokens requires a reliable rendered prompt count"
-                )
+        # The existing sizing contract requires an SDK count. A native
+        # estimate may guide admission only, never alter output or reuse.
+        count_attempted = (
+            sizing is not None
+            and ceiling is not None
+            and not isinstance(self._pool.connection, AsyncHTTPJSONConnection)
+        )
+        if count_attempted:
+            admission = await self._pool.admission()
+            if isinstance(admission, AdaptiveKVAdmissionBudget):
+                async with admission.count_slots, self._pool.acquire(self._limiter):
+                    prompt_tokens = await self._count_prompt_tokens(prepared[1])
+            else:
+                prompt_tokens = await self._count_prompt_tokens(prepared[1])
+        if (
+            sizing is not None
+            and ceiling is not None
+            and prompt_tokens is None
+            and sizing.max_total_tokens is not None
+        ):
+            raise BudgetOverflowError(
+                "max_total_tokens requires a reliable rendered prompt count"
+            )
         if prompt_tokens is not None and ceiling is not None and sizing is not None:
             sent = size_budget(
                 ceiling,
@@ -1012,7 +1044,11 @@ class Model:
             )
         try:
             with request_timeout_scope(timeout):
-                response = await self._send(*prepared, prompt_tokens=prompt_tokens)
+                response = await self._send(
+                    *prepared,
+                    prompt_tokens=prompt_tokens,
+                    count_attempted=count_attempted,
+                )
             output = response_to_model_output(self.meta(), response)
         except Exception as exc:
             message = context_overflow_message(exc) if scope.model is self else None
@@ -1042,7 +1078,16 @@ class Model:
         if self._deployment.engine.engine_id not in COUNTING_ENGINES:
             self._prompt_counting = False
             return None
+        connection = self._pool.connection
         try:
+            if isinstance(connection, AsyncHTTPJSONConnection):
+                if self._deployment.engine.engine_id != "sglang":
+                    return None
+                return await count_prompt_tokens(
+                    connection.client,
+                    prepared.thaw_body(),
+                    credential=connection.credential,
+                )
             return await count_prompt_tokens(
                 self._pool.connection, prepared.thaw_body()
             )
