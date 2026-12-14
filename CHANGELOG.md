@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.20.0] - 2026-12-14
+
 ### Changed
 
 - Both forms of Auto on SGLang now distinguish high KV usage from queued work.
@@ -14,11 +16,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   Sustained high usage alone reserves a 10% margin. Recovery takes two
   healthy readings per step. Both use the rendered prompt and final output
   limit for each sequence, or reserve the whole context when unavailable.
-  Use `{auto: 64}` to add a request ceiling. Fixed limits are unchanged.
+  Use `{auto: 64}` to add a request ceiling. Fixed limits are unchanged
+  (#337, #338).
+- Auto reuses counts from output sizing. When a request has only a raw
+  generation limit, Auto may call the local engine's `/tokenize` endpoint
+  before admission. A missing count can reduce throughput for long contexts.
+  These estimates do not change generation parameters (#338).
 - CPU plan v2 binds remaining work and local launches to the plan digest.
   Schedulers can read placement and validate a managed scoring engine with
   `sieval.cli.cpu_plan.scheduling_facts`. Readers of plan v1 must upgrade
-  before selecting this image. The result schema remains 2.
+  before selecting this image. The result schema remains 2 (#336).
+
+### Docs
+
+- The release checklist now covers publishing GitHub Releases and verifying
+  the Latest tag (#335).
 
 ## [0.19.1] - 2026-12-13
 
@@ -909,6 +921,7 @@ Mainstream benchmarks registered in `sieval/meta/index.json`:
 - Project-wide preflight (`scripts/check_preflight.py`): links, deps, tasks, datasets, imports, examples, meta-index sync, version.
 - Tooling: `ruff`, `ty`, `mypy strict`, `pytest`.
 
+[0.20.0]: https://github.com/scitix/sieval/compare/v0.19.1...v0.20.0
 [0.19.1]: https://github.com/scitix/sieval/compare/v0.19.0...v0.19.1
 [0.19.0]: https://github.com/scitix/sieval/compare/v0.18.0...v0.19.0
 [0.18.0]: https://github.com/scitix/sieval/compare/v0.17.0...v0.18.0
