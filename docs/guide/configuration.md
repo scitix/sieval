@@ -729,6 +729,20 @@ sample it checks each active group against the bound deployments. An engine
 that has no remaining work needs no probe. A total token limit still requires
 a successful count on every request.
 
+Plan version 2 includes each group's launches and each task's remaining work.
+A scheduler in the same image calls
+`sieval.cli.cpu_plan.scheduling_facts(plan)` on a successful dry run. It
+reads the verified plan alone. Use `launches` for local device placement and
+each task's `needs_inference` for remote model demand. A remote request can
+need a Service even with no local launch. A local judge may still launch after
+the candidate responses have been restored.
+
+For a separately managed model, pass its root names as `service_roots`,
+backend as `engine` and replica argument lists as `commands`. The check
+rejects incompatible input scoring before reserving the replicas. Consumers
+of version 1 must keep their matching image until they support version 2.
+The result schema and sample identities are unchanged.
+
 For a programmatic check, keep the expected digest outside the artifact and call
 `sieval.cli.cpu_plan.verify_plan(plan, facts, expected_digest=expected)`
 before scheduling work against the prepared engines. Key facts by group
