@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- CPU plan v2 binds remaining work and local launches to the plan digest.
+  Schedulers can read placement and validate a managed scoring engine with
+  `sieval.cli.cpu_plan.scheduling_facts`. Readers of plan v1 must upgrade
+  before selecting this image. The result schema remains 2.
+
 ## [0.19.1] - 2026-12-13
 
 ### Fixed

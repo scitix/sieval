@@ -20,7 +20,7 @@ from sieval.core.models.constraints import (
 )
 from sieval.core.tasks.run_meta import RESULT_SCHEMA_VERSION, digest
 
-PLAN_VERSION = 1
+PLAN_VERSION = 2
 
 
 def _intent(value: Any) -> Any:
@@ -57,7 +57,7 @@ def cpu_plan(
     launches: Mapping[str, set[str]],
     artifacts: Mapping[str, str],
     dialects: Mapping[str, str] | None = None,
-    work: Mapping[str, dict[str, int]] | None = None,
+    work: Mapping[str, Mapping[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Bind a checked grouping to frozen inputs, with no launch or model call.
 
@@ -88,6 +88,7 @@ def cpu_plan(
             tasks[name] = {
                 "root": root,
                 "work": (work or {}).get(name),
+                "input_scoring": bool(root and candidates[name][1].input_scoring),
                 "other_roots": sorted(roles.get(name, ())),
                 "source": source,
                 "tokens": need.tokens if need else None,
@@ -178,6 +179,7 @@ def cpu_plan(
         entries.append(
             {
                 "key": group.key,
+                "launches": sorted(launches.get(group.key, ())),
                 "constraints": constraints,
                 "tasks": tasks,
                 "roots": roots,
@@ -200,17 +202,10 @@ def cpu_plan(
     return {**payload, "input_digest": digest(payload)}
 
 
-def verify_plan(
-    plan: Mapping[str, Any],
-    facts: Mapping[str, Mapping[str, Mapping[str, Any]]],
-    *,
-    expected_digest: str,
-    active_group: str | None = None,
-) -> None:
-    """Check the frozen artifact and actual per-group root facts before work."""
+def _check_digest(plan: Mapping[str, Any], expected_digest: str) -> None:
     if (
         type(plan.get("plan_version")) is not int
-        or plan.get("plan_version") != PLAN_VERSION
+        or plan["plan_version"] != PLAN_VERSION
     ):
         raise ValueError("unsupported CPU plan version")
     if (
@@ -219,6 +214,112 @@ def verify_plan(
         != expected_digest
     ):
         raise ValueError("CPU plan digest mismatch")
+
+
+def scheduling_facts(
+    plan: Mapping[str, Any],
+    *,
+    service_roots: Sequence[str] = (),
+    engine: str | None = None,
+    commands: Sequence[Sequence[str]] = (),
+) -> dict[str, Any]:
+    """Read only the bound plan when placing work on a checked reservation.
+
+    Called inside the evaluator image. A remote model can need requests
+    without launching a local engine. Conversely a grader alone can launch
+    an engine when all candidate inference was reused.
+    """
+    _check_digest(plan, plan["input_digest"])
+    if (
+        type(plan["result_schema_version"]) is not int
+        or plan["result_schema_version"] != RESULT_SCHEMA_VERSION
+    ):
+        raise ValueError("unsupported result schema")
+    tasks: dict[str, Any] = {}
+    serving: dict[str, Any] = {}
+    groups: dict[str, Any] = {}
+    launches: set[str] = set()
+    candidate_launch = False
+    for group in plan["groups"]:
+        key = group["key"]
+        if not isinstance(key, str) or key in serving or not group["tasks"]:
+            raise ValueError("invalid CPU plan group")
+        active = group["launches"]
+        if not isinstance(active, list) or not all(isinstance(k, str) for k in active):
+            raise ValueError("invalid CPU plan launches")
+        launches.update(active)
+        contexts = {}
+        limits: dict[str, int | str | None] = {}
+        for name, binding in group["roots"].items():
+            limit = binding["concurrency_limit"]
+            if isinstance(limit, dict):
+                limit = f"auto <= {limit['auto']}"
+            limits[name] = limit
+        for task, entry in group["tasks"].items():
+            if task in tasks:
+                raise ValueError(f"duplicate CPU plan task {task}")
+            root = entry["root"]
+            if root is not None and root not in group["roots"]:
+                raise ValueError(f"missing CPU plan root {root}")
+            if root in active:
+                candidate_launch = True
+            work = entry["work"]
+            for field in ("to_infer", "to_grade"):
+                if (
+                    not isinstance(work, dict)
+                    or type(work.get(field)) is not int
+                    or work[field] < 0
+                ):
+                    raise ValueError(f"{task}: expected a nonnegative {field}")
+            tasks[task] = {**work, "needs_inference": work["to_infer"] > 0}
+            context = entry["context"]
+            if context and context["window"] is not None:
+                contexts[task] = context
+            if root in service_roots and entry["input_scoring"] and engine == "sglang":
+                if group["roots"][root]["dialect"] != "sglang_native":
+                    raise ValueError(
+                        f"{task}: scoring input on SGLang requires sglang_native"
+                    )
+                flag = CACHE["sglang"].disable
+                if any("--" + flag.replace("_", "-") not in argv for argv in commands):
+                    raise ValueError(
+                        f"{task}: scoring input on SGLang needs {flag} on each replica"
+                    )
+        names = sorted(group["tasks"])
+        serving[key] = {
+            "tasks": names,
+            "contexts": contexts,
+            "windows": {k: v["window"] for k, v in contexts.items()},
+            "needs_inference": bool(active),
+        }
+        groups[key] = {
+            "tasks": names,
+            "roots": limits,
+            "rules": sorted({rule["id"] for rule in group["constraints"]}),
+        }
+    if not tasks:
+        raise ValueError("empty CPU plan")
+    return {
+        "digest": plan["input_digest"],
+        "tasks": tasks,
+        "serving": serving,
+        "launches": sorted(launches),
+        "needs_inference": candidate_launch,
+        "groups": groups,
+        "pending": len(plan["pending_checks"]),
+        "diagnostics": len(plan["diagnostics"]),
+    }
+
+
+def verify_plan(
+    plan: Mapping[str, Any],
+    facts: Mapping[str, Mapping[str, Mapping[str, Any]]],
+    *,
+    expected_digest: str,
+    active_group: str | None = None,
+) -> None:
+    """Check the frozen artifact and actual per-group root facts before work."""
+    _check_digest(plan, expected_digest)
     if active_group is not None and not any(
         group["key"] == active_group for group in plan["groups"]
     ):

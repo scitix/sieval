@@ -1131,7 +1131,7 @@ async def _run_dry_run(
             launches=launches_by_group,
             artifacts={g.key: digest(g.plan_dicts) for g in groups},
             work={
-                name: {"to_infer": p["to_infer"], "to_grade": p["to_grade"]}
+                name: _task_json(task_models.get(name), p, metrics[name])
                 for name, p in plans.items()
                 if not isinstance(p, Exception)
             },

@@ -196,3 +196,58 @@ def test_rules_have_replayable_sources():
     for rule in rules:
         with pytest.raises(ValueError, match="probe"):
             replace(rule, source="vendor defaults")
+
+
+def test_schedule_enforces_only_the_selected_service():
+    from sieval.cli.cpu_plan import cpu_plan, scheduling_facts
+    from sieval.core.tasks.run_meta import digest
+
+    cfg = _config({"score": {"class": SCORING}, "gen": _gen(12)})
+    groups = plan_serving_groups(cfg, {"m": _plan()})
+    plan = cpu_plan(
+        cfg,
+        groups,
+        roles={},
+        identities={},
+        launches={groups[0].key: {"m"}},
+        artifacts={},
+        dialects={"m": "sglang_native"},
+        work={
+            k: {"to_infer": int(k == "score"), "to_grade": 1} for k in ["score", "gen"]
+        },
+    )
+    facts = scheduling_facts(
+        plan, service_roots=["other"], engine="sglang", commands=[[]]
+    )
+    assert facts["tasks"]["gen"]["needs_inference"] is False
+    assert facts["launches"] == ["m"]
+    assert facts["needs_inference"]
+    with pytest.raises(ValueError, match="disable_radix_cache"):
+        scheduling_facts(
+            plan,
+            service_roots=["m"],
+            engine="sglang",
+            commands=[["--disable-radix-cache"], []],
+        )
+    scheduling_facts(
+        plan, service_roots=["m"], engine="sglang", commands=[["--disable-radix-cache"]]
+    )
+
+    def sign():
+        plan["input_digest"] = digest(
+            {k: v for k, v in plan.items() if k != "input_digest"}
+        )
+
+    plan["groups"][1]["roots"]["m"]["dialect"] = "openai_completions"
+    sign()
+    with pytest.raises(ValueError, match="sglang_native"):
+        scheduling_facts(
+            plan,
+            service_roots=["m"],
+            engine="sglang",
+            commands=[["--disable-radix-cache"]],
+        )
+    plan["groups"][1]["tasks"]["score"]["work"]["to_infer"] = True
+    sign()
+    with pytest.raises(ValueError, match="to_infer"):
+        scheduling_facts(plan)
