@@ -74,7 +74,6 @@ from sieval.cli.services import (
     vendored_services_for,
 )
 from sieval.cli.serving import (
-    PROMPT_HEADROOM,
     SessionServing,
     check_context_fits,
     plan_window,
@@ -1299,22 +1298,20 @@ def sets_auto_concurrency(model_config: Mapping[str, object]) -> bool:
     return limit == AUTO_CONCURRENCY
 
 
-def _kv_token_budget(
-    deployment: Deployment, *, feedback: bool = False
-) -> KVAdmissionBudget | None:
+def _kv_token_budget(deployment: Deployment) -> KVAdmissionBudget | None:
     """KV admission from the pool a launched SGLang engine reported, else ``None``."""
-    return _budget_from_facts(deployment, deployment.facts, feedback=feedback)
+    return _budget_from_facts(deployment, deployment.facts)
 
 
 def _pending_kv_token_budget(
-    deployment: Deployment, *, root: str, feedback: bool = False
+    deployment: Deployment, *, root: str
 ) -> PendingKVAdmissionBudget:
     """KV admission for an SGLang engine not up yet, read at its first request;
     fails naming *root* if the engine reports no pool."""
 
     async def resolve() -> KVAdmissionBudget | None:
         facts = await kv_facts(deployment.engine.engine_id, deployment.api_base)
-        budget = _budget_from_facts(deployment, facts, feedback=feedback)
+        budget = _budget_from_facts(deployment, facts)
         if budget is None:
             raise RuntimeError(
                 f"Model root '{root}': concurrency_limit '{AUTO_CONCURRENCY}' "
@@ -1328,7 +1325,7 @@ def _pending_kv_token_budget(
 
 
 def _budget_from_facts(
-    deployment: Deployment, facts: ServingFacts, *, feedback: bool = False
+    deployment: Deployment, facts: ServingFacts
 ) -> KVAdmissionBudget | None:
     if (
         deployment.plan is None
@@ -1340,9 +1337,7 @@ def _budget_from_facts(
     return AdaptiveKVAdmissionBudget(
         facts.kv_capacity_tokens * facts.replicas,
         context=facts.context_tokens,
-        headroom=PROMPT_HEADROOM,
         probe=SglangLoadProbe(deployment.api_base),
-        feedback=feedback,
     )
 
 
@@ -4359,7 +4354,7 @@ class EvalSession:
         if root_key not in token_budgets:
             budget: KVAdmissionBudget | PendingKVAdmissionBudget | None = None
             if concurrency_limit == AUTO_CONCURRENCY:
-                budget = _kv_token_budget(deployment, feedback=cap is not None)
+                budget = _kv_token_budget(deployment)
                 if budget is None and not _launches_sglang(deployment):
                     # Prelaunch refuses this first; kept as the backstop.
                     raise ValueError(
@@ -4368,9 +4363,7 @@ class EvalSession:
                         "launched; set a number here"
                     )
                 if budget is None and self._not_up_yet(root_key):
-                    budget = _pending_kv_token_budget(
-                        deployment, root=root_key, feedback=cap is not None
-                    )
+                    budget = _pending_kv_token_budget(deployment, root=root_key)
                 if budget is None:
                     raise ValueError(
                         f"Model root '{root_key}': concurrency_limit "

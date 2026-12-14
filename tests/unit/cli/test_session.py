@@ -11466,7 +11466,7 @@ class TestAutoConcurrency:
         assert sets_auto_concurrency(config)
         pool = self._pool_for(config, kv_capacity_tokens=500000, context_tokens=32768)
         assert isinstance(pool.token_budget, AdaptiveTokenBudget)
-        assert pool.token_budget.feedback
+        assert pool.token_budget.weight(8, 100, prompt_tokens=6000) == 48800
         assert pool.shared_limiter.total_tokens == 16
 
     @pytest.mark.parametrize(

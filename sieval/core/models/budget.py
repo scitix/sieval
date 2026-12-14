@@ -281,30 +281,41 @@ def tokenize_url(base_url: str) -> str:
 
 
 async def count_prompt_tokens(
-    connection: object, body: Mapping[str, Any]
+    connection: object, body: Mapping[str, Any], *, credential: str | None = None
 ) -> int | None:
     """The prompt tokens *body* sends, as the engine behind *connection* counts.
 
-    *connection* is the model's OpenAI SDK client. ``None`` when the body is
+    *connection* is the model's SDK client or native HTTP connection.
+    ``None`` when the body is
     not countable or the engine does not answer with a count; the caller then
     sends the request unsized. Raises :class:`TokenizeUnsupported` when the
     engine has no such route.
     """
-    post = getattr(connection, "post", None)
-    base_url = getattr(connection, "base_url", None)
-    if not callable(post) or base_url is None:
-        return None
     model = body.get("model")
     request = tokenize_body(body, model if isinstance(model, str) else None)
     if request is None:
         return None
     try:
-        response = await post(
-            tokenize_url(str(base_url)), body=request, cast_to=httpx.Response
-        )
+        if isinstance(connection, httpx.AsyncClient):
+            client = connection
+            headers = {}
+            if credential is not None:
+                headers["Authorization"] = f"Bearer {credential}"
+            response = await client.post(
+                tokenize_url(str(client.base_url)), headers=headers, json=request
+            )
+            response.raise_for_status()
+        else:
+            post = getattr(connection, "post", None)
+            base_url = getattr(connection, "base_url", None)
+            if not callable(post) or base_url is None:
+                return None
+            response = await post(
+                tokenize_url(str(base_url)), body=request, cast_to=httpx.Response
+            )
         count = response.json().get("count")
-    except openai.APIStatusError as exc:
-        if exc.status_code in _NO_ROUTE:
+    except (openai.APIStatusError, httpx.HTTPStatusError) as exc:
+        if exc.response.status_code in _NO_ROUTE:
             raise TokenizeUnsupported(str(exc)) from exc
         logger.debug("Prompt token count unavailable: {}", exc)
         return None

@@ -13,7 +13,6 @@ AI-Generated Code - Claude Opus 5.5 (Anthropic)
 
 import asyncio
 import contextvars
-import math
 from collections import deque
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
@@ -141,12 +140,8 @@ class LoadProbe(Protocol):
 class AdaptiveKVAdmissionBudget(KVAdmissionBudget):
     """A :class:`KVAdmissionBudget` that also waits while the engine is congested.
 
-    Capped auto (feedback=True) samples while active and adjusts a token
-    ceiling. Plain auto gates new work without changing the ceiling:
-    while requests wait, one of them reads *probe* every *interval* seconds.
-    The engine is congested while it reports waiting requests or a KV pool at
-    least *busy* full; then nothing more is admitted beside what is held. A
-    probe that fails or does not answer counts as not congested.
+    All Auto roots sample while active. A separate root limiter may cap
+    request count independently of this shared token ceiling.
     """
 
     def __init__(
@@ -158,7 +153,6 @@ class AdaptiveKVAdmissionBudget(KVAdmissionBudget):
         probe: LoadProbe,
         interval: float = 1.0,
         busy: float = 0.95,
-        feedback: bool = False,
     ) -> None:
         super().__init__(capacity, context=context, headroom=headroom)
         if not interval > 0:
@@ -168,58 +162,32 @@ class AdaptiveKVAdmissionBudget(KVAdmissionBudget):
         self._probe = probe
         self._interval = interval
         self._busy = busy
-        self.feedback = feedback
+        self.count_slots = anyio.CapacityLimiter(8)
         self._static = capacity
         self._step = (capacity + 9) // 10
         self._hot = False
         self._queued = self._healthy = self._missing = 0
         self._sampler: asyncio.Task[None] | None = None
-        self._congested = False
-        self._polling = False
-        self._last_poll = -math.inf
-        #: Times the engine turned congested at a read.
-        self.held_back = 0
+        self.cuts = self.fallbacks = 0
 
     def weight(
         self, n: int, max_tokens: int | None, *, prompt_tokens: int | None = None
     ) -> int:
         """Charge the rendered prompt and final limit for each sequence.
 
-        Only capped auto opts in. Never rely on prefix sharing, or on fixed
-        headroom covering an unmeasured long prompt.
+        Avoid assuming prefix sharing or a particular prompt length.
         """
-        if not self.feedback:
-            return super().weight(n, max_tokens)
         _at_least("n", n)
         if prompt_tokens is None or max_tokens is None:
+            self.fallbacks += 1
             return n * self._context
         return n * min(
             self._context,
             _at_least("prompt_tokens", prompt_tokens, minimum=0) + max_tokens,
         )
 
-    @property
-    def congested(self) -> bool:
-        return self._congested
-
-    def _fits(self, tokens: int) -> bool:
-        return not (self._held and self._congested) and super()._fits(tokens)
-
-    async def _wait(self, admitted: anyio.Event) -> None:
-        if self.feedback:
-            await admitted.wait()
-            return
-        # Every waiter may read, so reads go on when the last reader is
-        # admitted; ``_last_poll`` keeps it to one read per interval.
-        while not admitted.is_set():
-            with anyio.move_on_after(self._interval):
-                await admitted.wait()
-            due = anyio.current_time() - self._last_poll >= self._interval
-            if not admitted.is_set() and due and not self._polling:
-                await self._observe()
-
     async def _acquire(self, tokens: int) -> None:
-        if self.feedback and (self._sampler is None or self._sampler.done()):
+        if self._sampler is None or self._sampler.done():
             # An idle engine starts a new sampling period. Carrying a cut
             # across short bursts could leave no time for recovery.
             self._capacity = self._static
@@ -270,6 +238,8 @@ class AdaptiveKVAdmissionBudget(KVAdmissionBudget):
                     self._capacity = min(self._static, self._capacity + self._step)
                     self._healthy = 0
             self._hot = hot and not load.waiting
+        if previous > self._capacity:
+            self.cuts += 1
         if previous != self._capacity:
             logger.info(
                 "KV admission {} -> {} tokens, load={}, missing={}",
@@ -281,40 +251,27 @@ class AdaptiveKVAdmissionBudget(KVAdmissionBudget):
         self._admit()
 
     async def _observe(self) -> None:
-        self._polling = True
+        load = None
         try:
-            load = None
-            if self.feedback:
-                with anyio.move_on_after(self._interval * 2):
-                    load = await self._probe()
-            else:
+            with anyio.move_on_after(self._interval * 2):
                 load = await self._probe()
-        except Exception:  # a failed read must not fail a request
+        except Exception:  # telemetry failures cannot fail a generation
             load = None
-        finally:
-            self._polling = False
-            self._last_poll = anyio.current_time()
-        if self.feedback:
-            self._update(load)
-            return
-        congested = load is not None and (
-            load.waiting > 0 or load.token_usage >= self._busy
-        )
-        if congested and not self._congested:
-            self.held_back += 1
-        self._congested = congested
-        self._admit()
+        self._update(load)
 
     async def aclose(self) -> None:
-        """Close the probe; log how often the engine held requests back."""
+        """Stop the sampler and report admission decisions for this root."""
         if self._sampler is not None:
             self._sampler.cancel()
             await asyncio.gather(self._sampler, return_exceptions=True)
             self._sampler = None
-        if self.held_back:
-            logger.info(
-                "KV admission: the engine turned congested {} time(s)", self.held_back
-            )
+        logger.info(
+            "KV admission: pool={}, final={}, reductions={}, full-window fallbacks={}",
+            self._static,
+            self._capacity,
+            self.cuts,
+            self.fallbacks,
+        )
         await self._probe.aclose()
 
 

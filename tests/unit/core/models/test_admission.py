@@ -316,124 +316,15 @@ def _adaptive(probe: _Probe, capacity: int = 100) -> AdaptiveTokenBudget:
 
 
 class TestAdaptive:
-    @pytest.mark.parametrize(
-        "busy_load",
-        [
-            EngineLoad(waiting=3, token_usage=0.5),
-            EngineLoad(waiting=0, token_usage=0.95),
-        ],
-        ids=["queueing", "kv-full"],
-    )
     @pytest.mark.anyio
-    async def test_a_request_that_fits_waits_while_the_engine_is_congested(
-        self, busy_load: EngineLoad
-    ) -> None:
-        probe = _Probe(busy_load, busy_load, busy_load, _FREE)
-        budget = _adaptive(probe)
-        budget._congested = True  # as the last read left it
-        admitted = anyio.Event()
-
-        async def second() -> None:
-            async with budget.reserve(10):
-                admitted.set()
-
-        async with budget.reserve(10), anyio.create_task_group() as tg:
-            tg.start_soon(second)
-            await anyio.wait_all_tasks_blocked()
-            # 20 of 100 tokens would fit; congestion holds it back.
-            assert budget.borrowed_tokens == 10 and not admitted.is_set()
-            with anyio.fail_after(2):
-                await admitted.wait()
-        assert probe.calls == 4
-        assert not budget.congested
-
-    @pytest.mark.anyio
-    async def test_reading_survives_the_reader_being_admitted(self) -> None:
-        # Regression: only the first waiter read the engine. Admitted while
-        # congested (nothing else held), it stopped reading, and the stale
-        # flag let the rest through one at a time.
-        probe = _Probe(_BUSY)
-        budget = _adaptive(probe)
-        budget._congested = True
-        admitted: list[str] = []
-        release_a = anyio.Event()
-
-        async def req(name: str, gate: anyio.Event | None = None) -> None:
-            async with budget.reserve(10):
-                admitted.append(name)
-                if gate is not None:
-                    await gate.wait()
-                else:
-                    await anyio.sleep(10)
-
-        with anyio.fail_after(5):
-            async with anyio.create_task_group() as tg:
-                tg.start_soon(req, "a", release_a)
-                await anyio.wait_all_tasks_blocked()
-                for name in "bcd":
-                    tg.start_soon(req, name)
-                    await anyio.wait_all_tasks_blocked()
-                assert admitted == ["a"]
-                release_a.set()  # held drops to 0: "b" is admitted alone
-                while admitted != ["a", "b"]:
-                    await anyio.sleep(0.005)
-                probe.loads = [_FREE]  # the engine drains
-                while len(admitted) < 4:
-                    await anyio.sleep(0.005)
-                tg.cancel_scope.cancel()
-        assert not budget.congested
-
-    @pytest.mark.anyio
-    async def test_one_read_per_interval_however_many_wait(self) -> None:
-        probe = _Probe(_BUSY)
-        budget = AdaptiveTokenBudget(100, context=100, probe=probe, interval=0.05)
-        budget._congested = True
-        async with budget.reserve(10), anyio.create_task_group() as tg:
-            for _ in range(20):
-                tg.start_soon(lambda: budget.reserve(10).__aenter__())
-            await anyio.sleep(0.26)
-            tg.cancel_scope.cancel()
-        assert 3 <= probe.calls <= 6
-
-    @pytest.mark.anyio
-    async def test_congestion_seen_at_a_read_counts_once(self) -> None:
-        probe = _Probe(_BUSY, _BUSY, _BUSY, _FREE)
-        budget = _adaptive(probe)
-        async with budget.reserve(100), anyio.create_task_group() as tg:
-            tg.start_soon(lambda: budget.reserve(1).__aenter__())
-            while probe.calls < 3:
-                await anyio.sleep(0.005)
-            tg.cancel_scope.cancel()
-        assert budget.held_back == 1
-
-    @pytest.mark.anyio
-    async def test_nothing_held_back_while_nothing_is_admitted(self) -> None:
-        budget = _adaptive(_Probe(_BUSY))
-        budget._congested = True
-        async with budget.reserve(10):
-            assert budget.borrowed_tokens == 10
-
-    @pytest.mark.parametrize(
-        "failure", [None, RuntimeError("down")], ids=["no-answer", "raises"]
-    )
-    @pytest.mark.anyio
-    async def test_an_engine_that_does_not_answer_leaves_the_budget(
-        self, failure: Exception | None
-    ) -> None:
-        probe = _Probe(None) if failure is None else _Raising(failure)
-        budget = _adaptive(probe)
-        budget._congested = True
-        done = anyio.Event()
-
-        async def second() -> None:
-            async with budget.reserve(30):
-                done.set()
-
-        async with budget.reserve(60), anyio.create_task_group() as tg:
-            tg.start_soon(second)
-            with anyio.fail_after(2):
-                await done.wait()
-        assert not budget.congested
+    async def test_a_failed_probe_restores_static_admission(self):
+        budget = _adaptive(_Raising(RuntimeError("unavailable")))
+        budget._update(EngineLoad(1, 1.0))
+        assert budget.total_tokens == 50
+        for _ in range(3):
+            await budget._observe()
+        assert budget.total_tokens == 100
+        await budget.aclose()
 
     @pytest.mark.anyio
     async def test_aclose_closes_the_probe(self) -> None:
@@ -464,9 +355,7 @@ class _Raising(_Probe):
 
 
 def _feedback(capacity: int = 100) -> AdaptiveTokenBudget:
-    return AdaptiveTokenBudget(
-        capacity, context=capacity, probe=_Probe(_FREE), feedback=True
-    )
+    return AdaptiveTokenBudget(capacity, context=capacity, probe=_Probe(_FREE))
 
 
 def test_isolated_full_pools_do_not_cut_the_budget():
@@ -592,9 +481,7 @@ async def test_idle_sampler_does_not_carry_pressure_into_another_burst():
 @pytest.mark.anyio
 async def test_feedback_observes_without_waiters_and_does_not_cancel_work():
     probe = _Probe(EngineLoad(0, 0.99))
-    budget = AdaptiveTokenBudget(
-        100, context=100, probe=probe, interval=0.005, feedback=True
-    )
+    budget = AdaptiveTokenBudget(100, context=100, probe=probe, interval=0.005)
     async with budget.reserve(90):
         with anyio.fail_after(2):
             while budget.total_tokens == 100:
@@ -609,13 +496,90 @@ async def test_feedback_observes_without_waiters_and_does_not_cancel_work():
 
 
 @pytest.mark.parametrize("n", [1, 4, 8])
-def test_capped_auto_counts_each_sequence_with_the_final_limit(n):
-    b = AdaptiveTokenBudget(
-        8192, context=4096, headroom=256, probe=_Probe(_FREE), feedback=True
-    )
+def test_auto_counts_each_sequence_with_the_final_limit(n):
+    b = AdaptiveTokenBudget(8192, context=4096, headroom=256, probe=_Probe(_FREE))
     assert b.weight(n, 1080, prompt_tokens=3000) == 4080 * n
     assert b.weight(n, 2048, prompt_tokens=100) == 2148 * n
     assert b.weight(n, None, prompt_tokens=100) == 4096 * n
     assert b.weight(n, 2048) == 4096 * n
-    legacy = AdaptiveTokenBudget(8192, context=4096, headroom=256, probe=_Probe(_FREE))
-    assert legacy.weight(n, 2048, prompt_tokens=100) == 2304 * n
+    assert b.fallbacks == 2
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("n", [1, 4, 8])
+@pytest.mark.parametrize("count", [9200, None])
+async def test_native_auto_charges_rendered_prompt_without_changing_generation(
+    n, count
+):
+    import json
+
+    budget = AdaptiveTokenBudget(200000, context=32768, probe=_Probe(_FREE))
+    requests = []
+
+    def engine(request: httpx.Request) -> httpx.Response:
+        requests.append((request.url.path, budget.borrowed_tokens))
+        body = json.loads(request.content)
+        if request.url.path == "/tokenize":
+            assert request.headers["authorization"] == "Bearer k"
+            assert body["prompt"] == "long prompt"
+            return httpx.Response(200, json={"count": count})
+        assert body["sampling_params"]["max_new_tokens"] == 100
+        reply = {
+            "text": "o",
+            "meta_info": {
+                "prompt_tokens": 9200,
+                "completion_tokens": 1,
+                "cached_tokens": 0,
+                "finish_reason": {"type": "stop"},
+            },
+        }
+        return httpx.Response(200, json=[reply] * n if n > 1 else reply)
+
+    with patch(
+        "sieval.core.models.connection_factory.httpx.AsyncHTTPTransport",
+        return_value=httpx.MockTransport(engine),
+    ):
+        model = SglangGenModel(model="m", api_base="http://e/v1", api_key="k")
+    model.pool._kv_admission_budget = budget
+    try:
+        await model.agenerate("long prompt", n=n, max_tokens=100)
+        assert requests == [
+            ("/tokenize", 0),
+            ("/generate", n * (9300 if count else 32768)),
+        ]
+        assert budget.borrowed_tokens == 0
+    finally:
+        await budget.aclose()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("sized", [True, False])
+@pytest.mark.parametrize("count", [6000, None])
+async def test_auto_counts_once_and_charges_the_final_limit(sized, count):
+    from sieval.core.models.budget import WindowSizing
+    from sieval.core.models.overflow import OverflowScope, overflow_scope
+    from tests.unit.core.models.test_overflow import _chat, _chat_ok
+
+    budget = AdaptiveTokenBudget(200000, context=8192, probe=_Probe(_FREE))
+    charges = []
+    model = _chat()
+    model.pool._kv_admission_budget = budget
+    scope = OverflowScope(model, sizing=WindowSizing(8192, 1000) if sized else None)
+
+    async def engine(*_args, **_kwargs):
+        charges.append(budget.borrowed_tokens)
+        return _chat_ok()
+
+    try:
+        with (
+            patch.object(
+                type(model), "_count_prompt_tokens", return_value=count
+            ) as measure,
+            overflow_scope(scope),
+            patch("httpx.AsyncHTTPTransport.handle_async_request", side_effect=engine),
+        ):
+            await model.agenerate("hi", max_tokens=1600)
+            measure.assert_awaited_once()
+        assert charges == [8192 if count is None else (7192 if sized else 7600)]
+    finally:
+        await budget.aclose()

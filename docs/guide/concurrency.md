@@ -36,7 +36,9 @@ models:
 
 ## `concurrency_limit: auto`
 
-`auto` is opt-in and being reworked (#287); prefer a fixed cap for now.
+Both forms are opt-in. Use `auto` for a variable request count or
+`{auto: 16}` to add a shared ceiling of 16 calls on the root. They use the
+same controller. Separate processes do not coordinate capacity.
 
 A root model on an SGLang engine `sieval run` launches can set
 `concurrency_limit: auto` to admit requests by the KV cache they may hold.
@@ -55,15 +57,17 @@ models:
 - **Capacity.** `max_total_num_tokens` from `/get_server_info` once the
   engine is ready, times its data-parallel ranks. The launch prints
   `KV: <tokens> x <replicas>`.
-- **Size.** `n × min(context, max_tokens + 4096)`, a whole context per
-  sequence when `max_tokens` is unset. One `n: 8` request holds what eight
-  `n: 1` ones do; a 1024-token request holds 5120.
+- **Size.** Each sequence reserves its rendered prompt plus its final
+  generation limit, capped at the context window. With 6000 input tokens
+  and a 1024-token limit, an `n: 4` request reserves 28,096 tokens if the
+  context fits. Missing either count reserves one full window per sequence.
+  SiEval reuses the output budget's count. For unsized requests it asks
+  the engine's `/tokenize` once, with up to eight concurrent counts per
+  root and a five-second deadline for optional counting. This estimate
+  never changes the generation parameters.
 - **Order.** First come, first served, after the other limits. A request
   waits before it is sent, so no client timeout runs meanwhile. One larger
   than the whole pool runs alone.
-- **Engine load.** While requests wait, SiEval polls `/v1/loads` once a
-  second and holds them back while the engine reports queued requests or a
-  KV pool at least 95% full. No answer leaves the KV budget in charge.
 - Throughput only: no stage identity changes. Request records show the
   budget as `kv_tokens` under `in_flight`.
 
@@ -73,11 +77,10 @@ requests fail naming the root. Anywhere else (external API, vLLM, a derived
 model, the run's top level) `auto` is refused before launch. Per-task
 `concurrency_limits` still apply.
 
-### Experimental capped auto
+### Engine feedback
 
-On a launched SGLang root, `concurrency_limit: {auto: 16}` adds a shared
-ceiling of 16 calls within that root and enables load feedback on asyncio.
-An active root samples every second, even without waiters. Two consecutive
+An active root samples `/v1/loads` every second on asyncio, even without
+waiters. Two consecutive
 readings with a queue, or one queued reading at 95% KV usage or above,
 halve the admission budget. Existing work drains.
 
@@ -89,8 +92,6 @@ steps round up to whole tokens. Three missing readings restore static
 admission. Incomplete rank telemetry counts as missing. When the sampler
 stops for lack of work, the next burst starts with a fresh budget.
 
-Each sequence reserves its counted prompt plus the final
-output limit, bounded by the context window. If sizing did not count the
-prompt or there is no output limit, it reserves a full window. The request
-ceiling still applies. Plain `auto` keeps its original
-behavior. No capacity is coordinated across separate processes.
+At shutdown the log reports initial and final capacity, the number of
+reductions and how often a missing count or limit required a full window.
+A high fallback count can explain low throughput even on an idle engine.

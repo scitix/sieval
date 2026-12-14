@@ -122,6 +122,7 @@ class TestAutoConcurrency:
         (budget,) = _budgets()
         assert isinstance(budget, AdaptiveTokenBudget)
         assert budget.total_tokens == 500_000
+        assert budget.weight(4, 512, prompt_tokens=6000) == 26048
         assert facts.asked == ["sglang"]
 
     @pytest.mark.anyio
@@ -257,4 +258,5 @@ async def test_capped_auto_survives_deferred_binding(
     assert (await _run(config))["judged"]["correct"] == 3
     (budget,) = _budgets()
     assert isinstance(budget, AdaptiveTokenBudget)
-    assert budget.feedback and budget._sampler is None
+    assert budget._sampler is None
+    assert budget.weight(4, 512, prompt_tokens=6000) == 26048
