@@ -7,16 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.21.1] - 2026-12-14
+
 ### Fixed
 
 - Auto admission for parallel samples on local SGLang can now account for
   prefix pages shared within one request. It requires explicit evidence
   of a single data-parallel rank, enabled radix caching and a page size.
   Each continuation retains its full output reservation. Missing evidence
-  keeps the previous estimate. Request limits and scoring are unchanged.
+  keeps the previous estimate. Request limits and scoring are unchanged. (#343)
 - Auto avoids repeated budget cuts while earlier requests drain after a
   reduction. A growing KV pool with a queue leaves a margin during prefill.
-  A queue at 95% KV usage still halves the budget immediately.
+  A queue at 95% KV usage still halves the budget immediately. (#343)
 
 ## [0.21.0] - 2026-12-14
 
@@ -952,6 +954,7 @@ Mainstream benchmarks registered in `sieval/meta/index.json`:
 - Project-wide preflight (`scripts/check_preflight.py`): links, deps, tasks, datasets, imports, examples, meta-index sync, version.
 - Tooling: `ruff`, `ty`, `mypy strict`, `pytest`.
 
+[0.21.1]: https://github.com/scitix/sieval/compare/v0.21.0...v0.21.1
 [0.21.0]: https://github.com/scitix/sieval/compare/v0.20.0...v0.21.0
 [0.20.0]: https://github.com/scitix/sieval/compare/v0.19.1...v0.20.0
 [0.19.1]: https://github.com/scitix/sieval/compare/v0.19.0...v0.19.1
