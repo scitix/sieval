@@ -141,7 +141,9 @@ class LoadProbe(Protocol):
 class AdaptiveKVAdmissionBudget(KVAdmissionBudget):
     """A :class:`KVAdmissionBudget` that also waits while the engine is congested.
 
-    While requests wait, one of them reads *probe* every *interval* seconds.
+    Capped auto (feedback=True) samples while active and adjusts a token
+    ceiling. Plain auto gates new work without changing the ceiling:
+    while requests wait, one of them reads *probe* every *interval* seconds.
     The engine is congested while it reports waiting requests or a KV pool at
     least *busy* full; then nothing more is admitted beside what is held. A
     probe that fails or does not answer counts as not congested.
@@ -168,6 +170,8 @@ class AdaptiveKVAdmissionBudget(KVAdmissionBudget):
         self._busy = busy
         self.feedback = feedback
         self._static = capacity
+        self._step = (capacity + 9) // 10
+        self._hot = False
         self._queued = self._healthy = self._missing = 0
         self._sampler: asyncio.Task[None] | None = None
         self._congested = False
@@ -216,6 +220,11 @@ class AdaptiveKVAdmissionBudget(KVAdmissionBudget):
 
     async def _acquire(self, tokens: int) -> None:
         if self.feedback and (self._sampler is None or self._sampler.done()):
+            # An idle engine starts a new sampling period. Carrying a cut
+            # across short bursts could leave no time for recovery.
+            self._capacity = self._static
+            self._hot = False
+            self._queued = self._healthy = self._missing = 0
             # The root outlives individual samples. Never retain the first
             # caller's request log or count probes as model attempts.
             self._sampler = asyncio.get_running_loop().create_task(
@@ -230,28 +239,37 @@ class AdaptiveKVAdmissionBudget(KVAdmissionBudget):
                 await self._observe()
 
     def _update(self, load: EngineLoad | None) -> None:
-        """Cut on sustained backlog or KV pressure. Recover slowly under demand."""
+        """Distinguish useful KV occupancy from an engine backlog."""
         previous = self._capacity
         if load is None:
+            self._hot = False
             self._healthy = self._queued = 0
             self._missing += 1
             if self._missing >= 3:
                 self._capacity = self._static
         else:
             self._missing = 0
+            hot = load.token_usage >= self._busy
             self._queued = self._queued + 1 if load.waiting else 0
-            if load.token_usage >= self._busy or self._queued >= 2:
+            if self._queued >= 2 or (load.waiting and hot):
                 self._capacity = max(1, self._capacity // 2)
                 self._healthy = self._queued = 0
+            elif hot:
+                # A full pool can be productive. Leave a single margin only
+                # after confirmation, and never undo a prior queue cut here.
+                if self._hot:
+                    self._capacity = min(
+                        self._capacity, max(1, self._static - self._step)
+                    )
+                self._healthy = 0
             elif load.waiting or load.token_usage >= self._busy * 0.9:
                 self._healthy = 0
             else:
                 self._healthy += 1
-                if self._healthy >= 3:
-                    self._capacity = min(
-                        self._static, self._capacity + max(1, self._static // 10)
-                    )
+                if self._healthy >= 2:
+                    self._capacity = min(self._static, self._capacity + self._step)
                     self._healthy = 0
+            self._hot = hot and not load.waiting
         if previous != self._capacity:
             logger.info(
                 "KV admission {} -> {} tokens, load={}, missing={}",

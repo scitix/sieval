@@ -77,11 +77,19 @@ model, the run's top level) `auto` is refused before launch. Per-task
 
 On a launched SGLang root, `concurrency_limit: {auto: 16}` adds a shared
 ceiling of 16 calls within that root and enables load feedback on asyncio.
-An active root samples even without waiters. Two queued readings or one
-reading at 95% KV usage halve the admission budget. Existing work drains.
-Three healthy readings restore 10% of the original pool at a time.
-Three missing readings restore static admission. Incomplete rank telemetry
-counts as missing. Each sequence reserves its counted prompt plus the final
+An active root samples every second, even without waiters. Two consecutive
+readings with a queue, or one queued reading at 95% KV usage or above,
+halve the admission budget. Existing work drains.
+
+Without a queue, two consecutive readings at or above 95% KV usage leave
+a 10% margin on the original pool. Further high readings do not compound
+this reduction or raise a lower budget. Two consecutive readings below 85.5%
+with no queue restore 10% of the original pool, up to its full size. Both
+steps round up to whole tokens. Three missing readings restore static
+admission. Incomplete rank telemetry counts as missing. When the sampler
+stops for lack of work, the next burst starts with a fresh budget.
+
+Each sequence reserves its counted prompt plus the final
 output limit, bounded by the context window. If sizing did not count the
 prompt or there is no output limit, it reserves a full window. The request
 ceiling still applies. Plain `auto` keeps its original

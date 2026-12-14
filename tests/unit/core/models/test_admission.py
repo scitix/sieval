@@ -463,25 +463,129 @@ class _Raising(_Probe):
         raise self.exc
 
 
+def _feedback(capacity: int = 100) -> AdaptiveTokenBudget:
+    return AdaptiveTokenBudget(
+        capacity, context=capacity, probe=_Probe(_FREE), feedback=True
+    )
+
+
+def test_isolated_full_pools_do_not_cut_the_budget():
+    budget = _feedback(65536)
+    for usage in (0.9533, 0.9587, 0.971, 0.9524, 0.9606):
+        budget._update(EngineLoad(0, usage))
+        assert budget.total_tokens == 65536
+        budget._update(_FREE)
+
+
+def test_sustained_kv_alone_leaves_headroom_once_and_recovers():
+    budget = _feedback()
+    hot = EngineLoad(0, 0.95)
+    budget._update(hot)
+    assert budget.total_tokens == 100
+    for _ in range(6):
+        budget._update(hot)
+        assert budget.total_tokens == 90
+    budget._update(_FREE)
+    budget._update(EngineLoad(0, 0.9))
+    budget._update(_FREE)
+    assert budget.total_tokens == 90
+    budget._update(_FREE)
+    assert budget.total_tokens == 100
+
+
+def test_queue_cuts_quickly_and_hot_readings_never_raise_a_cut_budget():
+    budget = _feedback(65536)
+    budget._update(_BUSY)
+    assert budget.total_tokens == 65536
+    budget._update(_BUSY)
+    assert budget.total_tokens == 32768
+    for _ in range(2):
+        budget._update(EngineLoad(0, 0.99))
+    assert budget.total_tokens == 32768
+    budget._update(_FREE)
+    assert budget.total_tokens == 32768
+    budget._update(_FREE)
+    assert budget.total_tokens == 39322
+    for _ in range(8):
+        budget._update(_FREE)
+    assert budget.total_tokens == 65536
+    budget._update(EngineLoad(1, 0.95))
+    assert budget.total_tokens == 32768
+
+
+def test_missing_observations_break_streaks_and_restore_static():
+    budget = _feedback()
+    for signal in (EngineLoad(0, 0.97), _BUSY):
+        budget._update(signal)
+        budget._update(None)
+        budget._update(signal)
+        assert budget.total_tokens == 100
+        budget._update(_FREE)
+    budget._update(EngineLoad(1, 0.99))
+    budget._update(_FREE)
+    budget._update(None)
+    budget._update(_FREE)
+    assert budget.total_tokens == 50
+    budget._update(None)
+    budget._update(None)
+    assert budget.total_tokens == 50
+    budget._update(None)
+    assert budget.total_tokens == 100
+
+
+@pytest.mark.parametrize("capacity", [1, 2, 9, 11])
+def test_tiny_budgets_keep_a_positive_limit(capacity):
+    budget = _feedback(capacity)
+    for _ in range(5):
+        budget._update(EngineLoad(0, 1.0))
+        assert 1 <= budget.total_tokens <= capacity
+        budget._update(EngineLoad(1, 1.0))
+    assert budget.total_tokens == 1
+    for _ in range(2 * (capacity - 1)):
+        budget._update(_FREE)
+    assert budget.total_tokens == capacity
+
+
 @pytest.mark.anyio
-async def test_feedback_has_hysteresis_and_falls_back_to_static():
-    budget = AdaptiveTokenBudget(100, context=100, probe=_Probe(_FREE), feedback=True)
-    budget._update(_BUSY)
-    assert budget.total_tokens == 100
-    budget._update(_BUSY)
-    assert budget.total_tokens == 50
-    budget._update(_FREE)
-    budget._update(_FREE)
-    assert budget.total_tokens == 50
-    budget._update(_FREE)
-    assert budget.total_tokens == 60
-    budget._update(EngineLoad(0, 0.97))
-    assert budget.total_tokens == 30
-    budget._update(None)
-    budget._update(None)
-    assert budget.total_tokens == 30
-    budget._update(None)
-    assert budget.total_tokens == 100
+async def test_capacity_recovery_wakes_waiter_without_releasing_active_work():
+    budget = _feedback()
+    admitted = anyio.Event()
+
+    async def request() -> None:
+        async with budget.reserve(10):
+            assert budget.borrowed_tokens == 100
+            admitted.set()
+
+    async with budget.reserve(90), anyio.create_task_group() as group:
+        budget._update(EngineLoad(0, 0.98))
+        budget._update(EngineLoad(0, 0.98))
+        group.start_soon(request)
+        await anyio.wait_all_tasks_blocked()
+        assert not admitted.is_set()
+        budget._update(_FREE)
+        await anyio.wait_all_tasks_blocked()
+        assert not admitted.is_set()
+        budget._update(_FREE)
+        with anyio.fail_after(1):
+            await admitted.wait()
+        assert budget.borrowed_tokens == 90
+    assert budget.borrowed_tokens == 0
+    await budget.aclose()
+
+
+@pytest.mark.anyio
+async def test_idle_sampler_does_not_carry_pressure_into_another_burst():
+    budget = _feedback()
+    async with budget.reserve(90):
+        budget._update(EngineLoad(1, 0.99))
+        budget._update(_BUSY)
+        assert budget.total_tokens == 50
+        assert budget.borrowed_tokens == 90
+    assert budget._sampler is not None
+    await budget._sampler
+    async with budget.reserve(10):
+        budget._update(_BUSY)
+        assert budget.total_tokens == 100
     await budget.aclose()
 
 
@@ -493,10 +597,11 @@ async def test_feedback_observes_without_waiters_and_does_not_cancel_work():
     )
     async with budget.reserve(90):
         with anyio.fail_after(2):
-            while not probe.calls:
+            while budget.total_tokens == 100:
                 await anyio.sleep(0.001)
+        assert probe.calls >= 2
         assert budget.borrowed_tokens == 90
-        assert budget.total_tokens <= 50
+        assert budget.total_tokens == 90
         assert not budget._fits(1)
     await budget.aclose()
     assert probe.closed

@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- Capped Auto on SGLang now distinguishes high KV usage from queued work.
+  A single high reading with no queue leaves the budget unchanged.
+  Sustained high usage alone reserves a 10% margin. Recovery takes two
+  healthy readings per step. Fixed limits and plain Auto are unchanged.
 - CPU plan v2 binds remaining work and local launches to the plan digest.
   Schedulers can read placement and validate a managed scoring engine with
   `sieval.cli.cpu_plan.scheduling_facts`. Readers of plan v1 must upgrade
