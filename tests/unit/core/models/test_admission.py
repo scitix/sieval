@@ -402,6 +402,59 @@ def test_queue_cuts_quickly_and_hot_readings_never_raise_a_cut_budget():
     assert budget.total_tokens == 32768
 
 
+@pytest.mark.anyio
+async def test_prefill_queue_does_not_compound_cuts_while_the_wave_drains():
+    budget = _feedback(65536)
+    try:
+        async with budget.reserve(64326):
+            # A trace from 24 parallel-sampling requests: the scheduler
+            # was filling the pool while 19 sequences waited for a slot.
+            for waiting, usage in [
+                (59, 0.229),
+                (68, 0.385),
+                (19, 0.474),
+                (19, 0.579),
+                (19, 0.737),
+                (19, 0.856),
+            ]:
+                budget._update(EngineLoad(waiting, usage))
+            assert budget.total_tokens == 58982
+            assert budget.cuts == 1
+            # No new admission can take place until the wave drains.
+            for _ in range(4):
+                budget._update(_BUSY)
+            assert budget.total_tokens == 58982
+        # The same stalled queue with room for new work still backs off.
+        budget._update(_BUSY)
+        budget._update(_BUSY)
+        assert budget.total_tokens == 29491
+        assert budget.cuts == 2
+    finally:
+        await budget.aclose()
+
+
+@pytest.mark.anyio
+async def test_hot_backlog_overrides_a_prefill_margin_immediately():
+    budget = _feedback()
+    try:
+        async with budget.reserve(97):
+            budget._update(EngineLoad(3, 0.3))
+            budget._update(EngineLoad(4, 0.7))
+            assert budget.total_tokens == 90
+            budget._update(EngineLoad(1, 0.95))
+            assert budget.total_tokens == 45
+            assert budget.borrowed_tokens == 97
+    finally:
+        await budget.aclose()
+
+
+def test_falling_usage_with_a_persistent_queue_still_halves_capacity():
+    budget = _feedback()
+    budget._update(EngineLoad(3, 0.8))
+    budget._update(EngineLoad(3, 0.7))
+    assert budget.total_tokens == 50
+
+
 def test_missing_observations_break_streaks_and_restore_static():
     budget = _feedback()
     for signal in (EngineLoad(0, 0.97), _BUSY):

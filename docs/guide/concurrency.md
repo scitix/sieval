@@ -86,9 +86,13 @@ model, the run's top level) `auto` is refused before launch. Per-task
 ### Engine feedback
 
 An active root samples `/v1/loads` every second on asyncio, even without
-waiters. Two consecutive
-readings with a queue, or one queued reading at 95% KV usage or above,
-halve the admission budget. Existing work drains.
+waiters. A queue at 95% KV usage or above halves the budget immediately.
+Below that threshold, Auto compares two consecutive queued readings.
+Rising usage during prefill leaves a 10% margin on the original pool.
+Flat or falling usage halves the current budget when reservations fit
+within it. While earlier work still exceeds a reduced budget, another
+ordinary queue signal cannot reduce the backlog, so Auto lets it drain.
+Neither case cancels requests or raises a lower budget.
 
 Without a queue, two consecutive readings at or above 95% KV usage leave
 a 10% margin on the original pool. Further high readings do not compound
