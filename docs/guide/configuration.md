@@ -786,6 +786,16 @@ Record `scoring_evidence` with `probe_record` and supply the immutable image
 digest and actual launch parameters. Evidence includes engine version and
 deployment identity. Rerun probes when any of these change.
 
+For candidate image acceptance, run `python scripts/probe_scoring.py ENGINE MODEL IMAGE`
+inside each disposable GPU image. Use `sglang` or `vllm`, a local model directory
+and the exact image reference including its digest. Reserve port 18982 on
+loopback. The script launches a baseline and a scoring configuration in
+sequence. Retain both `SCORING` records alongside the model revision. Review
+the baseline for changes to cache and breadth behavior. A nonzero exit blocks
+promotion. The tuned instance must return complete prompt positions twice
+and vLLM must return at least 100 alternatives. The OpenAI echo observation
+on SGLang is diagnostic. Keep the native route for scoring there.
+
 ### Exit codes
 
 `sieval run`, `sieval eval` and `sieval infer start` exit with a fixed code
