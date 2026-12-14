@@ -72,6 +72,9 @@ class ServingFacts:
     context_tokens: int | None = None
     #: Data-parallel replicas, each holding ``kv_capacity_tokens``.
     replicas: int = 1
+    #: Only reported after observing radix caching on a single rank.
+    #: This admission hint is independent of scoring and model identity.
+    shared_prefix_page_tokens: int | None = None
 
 
 @dataclass(frozen=True)

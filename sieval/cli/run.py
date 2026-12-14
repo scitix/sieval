@@ -1842,6 +1842,9 @@ async def _launch(
             kv_capacity_tokens=facts.kv_capacity_tokens,
             context_tokens=facts.context_tokens,
             replicas=facts.replicas,
+            # Preserve the admission hint without changing the deployment
+            # fingerprint used for request binding and scoring checks.
+            shared_prefix_page_tokens=facts.shared_prefix_page_tokens,
         ),
     )
 

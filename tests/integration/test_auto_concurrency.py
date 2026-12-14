@@ -37,12 +37,13 @@ class KvFacts:
         self._engines = engines
         self._reports = reports
         self.asked: list[str] = []
+        self.observed = ServingFacts(kv_capacity_tokens=500_000, context_tokens=32_768)
 
     async def __call__(self, backend: str, endpoint: str) -> ServingFacts:
         self.asked.append(backend)
         if not self._reports or not self._engines.up:
             return ServingFacts()
-        return ServingFacts(kv_capacity_tokens=500_000, context_tokens=32_768)
+        return self.observed
 
 
 @pytest.fixture
@@ -124,6 +125,33 @@ class TestAutoConcurrency:
         assert budget.total_tokens == 500_000
         assert budget.weight(4, 512, prompt_tokens=6000) == 26048
         assert facts.asked == ["sglang"]
+
+    @pytest.mark.anyio
+    @pytest.mark.parametrize("deferred", [False, True])
+    async def test_prefix_evidence_survives_both_launch_paths(
+        self, tmp_path: Path, engines: Engines, facts: KvFacts, deferred: bool
+    ) -> None:
+        # Eager launches bind a deployment snapshot. Deferred launches
+        # read server info directly when the first request needs a pool.
+        facts.observed = ServingFacts(
+            kv_capacity_tokens=65536,
+            context_tokens=32768,
+            prefix_cache_enabled=True,
+            shared_prefix_page_tokens=1,
+        )
+        config = (
+            _write(tmp_path, subject=SUBJECT_UNTIL, judge=JUDGE_FROM | AUTO)
+            if deferred
+            else _write(tmp_path, subject={"concurrency_limit": {"auto": 64}})
+        )
+        reports = await _run(_sglang(config))
+        assert reports["judged"]["correct"] == 3
+        (budget,) = [b for b in _budgets() if isinstance(b, AdaptiveTokenBudget)]
+        # Twenty parallel-sampling requests would take two waves if
+        # admission billed every copy of the 454-token prompt in full.
+        weight = budget.weight(8, 96, prompt_tokens=454)
+        assert weight == 8 * (454 + 96) - 7 * 226
+        assert 20 * weight <= budget.total_tokens < 20 * 8 * (454 + 96)
 
     @pytest.mark.anyio
     async def test_a_judge_started_at_a_barrier_gets_auto_after_it_is_up(

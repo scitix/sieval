@@ -861,6 +861,11 @@ async def kv_facts(backend: str, endpoint: str) -> ServingFacts:
         kv_capacity_tokens=capacity,
         context_tokens=context,
         replicas=_positive(info.get("dp_size")) or 1,
+        shared_prefix_page_tokens=(
+            _positive(info.get("page_size"))
+            if disabled is False and _positive(info.get("dp_size")) == 1
+            else None
+        ),
     )
 
 

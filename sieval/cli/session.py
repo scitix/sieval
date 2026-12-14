@@ -1338,6 +1338,11 @@ def _budget_from_facts(
         facts.kv_capacity_tokens * facts.replicas,
         context=facts.context_tokens,
         probe=SglangLoadProbe(deployment.api_base),
+        shared_prefix_page_tokens=(
+            facts.shared_prefix_page_tokens
+            if facts.prefix_cache_enabled is not False and facts.replicas == 1
+            else None
+        ),
     )
 
 

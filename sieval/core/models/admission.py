@@ -153,6 +153,7 @@ class AdaptiveKVAdmissionBudget(KVAdmissionBudget):
         probe: LoadProbe,
         interval: float = 1.0,
         busy: float = 0.95,
+        shared_prefix_page_tokens: int | None = None,
     ) -> None:
         super().__init__(capacity, context=context, headroom=headroom)
         if not interval > 0:
@@ -162,6 +163,11 @@ class AdaptiveKVAdmissionBudget(KVAdmissionBudget):
         self._probe = probe
         self._interval = interval
         self._busy = busy
+        self._page = (
+            _at_least("shared_prefix_page_tokens", shared_prefix_page_tokens)
+            if shared_prefix_page_tokens is not None
+            else None
+        )
         self.count_slots = anyio.CapacityLimiter(8)
         self._static = capacity
         self._step = (capacity + 9) // 10
@@ -173,18 +179,21 @@ class AdaptiveKVAdmissionBudget(KVAdmissionBudget):
     def weight(
         self, n: int, max_tokens: int | None, *, prompt_tokens: int | None = None
     ) -> int:
-        """Charge the rendered prompt and final limit for each sequence.
-
-        Avoid assuming prefix sharing or a particular prompt length.
-        """
+        """Reserve every continuation and allow partial intra-request reuse."""
         _at_least("n", n)
         if prompt_tokens is None or max_tokens is None:
             self.fallbacks += 1
             return n * self._context
-        return n * min(
-            self._context,
-            _at_least("prompt_tokens", prompt_tokens, minimum=0) + max_tokens,
-        )
+        prompt = _at_least("prompt_tokens", prompt_tokens, minimum=0)
+        full = n * min(self._context, prompt + max_tokens)
+        if self._page is None or n == 1 or prompt + max_tokens > self._context:
+            return full
+        # Parallel samples can reuse complete pages of this very prompt.
+        # Keep the final token private for decoding. Only credit half of the
+        # other pages: cache eviction or simultaneous prefill can duplicate
+        # them. Never take credit across requests or for generated tokens.
+        pages = max(0, prompt - 1) // self._page
+        return full - (n - 1) * (pages // 2) * self._page
 
     async def _acquire(self, tokens: int) -> None:
         if self._sampler is None or self._sampler.done():
