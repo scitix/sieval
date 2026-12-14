@@ -597,3 +597,20 @@ Accounting:
 ## Environment Variables
 
 Custom environment variables can be passed through the YAML config's `infer.env` section. Values are injected into the inference engine process.
+
+### Scoring on shared endpoints
+
+The v2 plan reader exposes `scheduling_facts(...)["targets"]` for active
+candidate requests. It lists the roots, tasks, required launch parameters
+and instance checks for each local launch group or fixed endpoint root.
+Pass the roots sharing a managed Service together with its engine and one
+argument vector per replica. They share one target and one concurrency
+budget. A fixed URL does not create a second server for scoring.
+Generation can share a scoring server if every replica meets the
+requirements. To retain caching for generation, give it a separate server.
+
+A scoring Service requires explicit cache flags on every replica and, on
+vLLM, sufficient logprob breadth when requested. Missing launch evidence
+or conflicting flags stop placement. External endpoints still require
+instance checks. Tasks with fully reused inference impose no launch flags.
+These derived facts do not change the v2 plan digest.
