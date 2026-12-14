@@ -188,12 +188,12 @@ class AdaptiveKVAdmissionBudget(KVAdmissionBudget):
         full = n * min(self._context, prompt + max_tokens)
         if self._page is None or n == 1 or prompt + max_tokens > self._context:
             return full
-        # Parallel samples can reuse complete pages of this very prompt.
-        # Keep the final token private for decoding. Only credit half of the
-        # other pages: cache eviction or simultaneous prefill can duplicate
-        # them. Never take credit across requests or for generated tokens.
-        pages = max(0, prompt - 1) // self._page
-        return full - (n - 1) * (pages // 2) * self._page
+        # SGLang prefills the common prompt before expanding parallel
+        # samples. Only complete pages before the last input token can
+        # be shared. Keep the tail and every output private. Never take
+        # credit across requests, even if the inputs happen to match.
+        shared = (max(0, prompt - 1) // self._page) * self._page
+        return full - (n - 1) * shared
 
     async def _acquire(self, tokens: int) -> None:
         if self._sampler is None or self._sampler.done():

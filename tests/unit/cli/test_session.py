@@ -11351,8 +11351,9 @@ class TestKvTokenBudget:
     @pytest.mark.parametrize(
         ("cache", "replicas", "page", "credit"),
         [
-            (True, 1, 16, 32),
-            (True, 1, 64, 0),
+            (True, 1, 16, 80),
+            (True, 1, 64, 64),
+            (True, 1, 128, 0),
             (True, 1, None, 0),
             (False, 1, 16, 0),
             (None, 1, None, 0),
@@ -11375,7 +11376,7 @@ class TestKvTokenBudget:
         )
         assert budget is not None
         # 96 tokens with a 16-token page leaves five complete prefix pages.
-        # Only two are discounted. The first sample pays for all of them.
+        # The first sample pays for them. The last page remains private.
         assert budget.weight(8, 512, prompt_tokens=96) == 8 * 608 - 7 * credit
         assert budget.weight(1, 512, prompt_tokens=96) == 608
         assert budget.weight(8, 512, prompt_tokens=0) == 8 * 512

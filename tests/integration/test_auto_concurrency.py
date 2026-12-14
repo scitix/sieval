@@ -150,7 +150,7 @@ class TestAutoConcurrency:
         # Twenty parallel-sampling requests would take two waves if
         # admission billed every copy of the 454-token prompt in full.
         weight = budget.weight(8, 96, prompt_tokens=454)
-        assert weight == 8 * (454 + 96) - 7 * 226
+        assert weight == 8 * (454 + 96) - 7 * 453
         assert 20 * weight <= budget.total_tokens < 20 * 8 * (454 + 96)
 
     @pytest.mark.anyio

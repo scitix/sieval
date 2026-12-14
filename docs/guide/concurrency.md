@@ -62,9 +62,9 @@ models:
   and a 1024-token limit, an `n: 4` request starts at 28,096 tokens if
   the context fits. When a local SGLang engine reports a single data
   parallel rank, radix caching enabled and a page size, Auto discounts
-  half the complete prefix pages (rounded down) for each additional
+  the complete prefix pages for each additional
   sample in that request. The last prompt token stays private. With
-  16-token pages, that saves 3 × 187 × 16 tokens. The full output limit
+  16-token pages, that saves 3 × 374 × 16 tokens. The full output limit
   remains reserved for each sample. No reuse is assumed across requests.
   Missing either token count reserves one full window per sequence.
   SiEval reuses the output budget's count. For unsized requests it asks
