@@ -1756,6 +1756,27 @@ class TestKvFacts:
         )
 
     @pytest.mark.anyio
+    @pytest.mark.parametrize(
+        ("extra", "page"),
+        [
+            ({"disable_radix_cache": False, "dp_size": 1, "page_size": 16}, 16),
+            ({"disable_radix_cache": True, "dp_size": 1, "page_size": 16}, None),
+            ({"disable_radix_cache": False, "dp_size": 2, "page_size": 16}, None),
+            ({"disable_radix_cache": False, "dp_size": 1, "page_size": True}, None),
+            ({"disable_radix_cache": False, "dp_size": 1}, None),
+            ({"disable_radix_cache": False, "page_size": 16}, None),
+            ({"dp_size": 1, "page_size": 16}, None),
+        ],
+    )
+    async def test_prefix_page_requires_explicit_evidence(
+        self, extra: dict[str, object], page: int | None
+    ) -> None:
+        facts, _ = await self._facts(
+            {"max_total_num_tokens": 65536, "context_length": 4096, **extra}
+        )
+        assert facts.shared_prefix_page_tokens == page
+
+    @pytest.mark.anyio
     async def test_dp_attention_ranks_each_hold_a_pool(self) -> None:
         # SGLang runs one scheduler, and sizes one pool, per DP rank either way.
         facts, _ = await self._facts(

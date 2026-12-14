@@ -11348,6 +11348,49 @@ class TestKvTokenBudget:
         # Group A: an n=8 task at max_tokens 28672 holds 8 full windows.
         assert budget.weight(8, 28672) == 8 * 32768
 
+    @pytest.mark.parametrize(
+        ("cache", "replicas", "page", "credit"),
+        [
+            (True, 1, 16, 80),
+            (True, 1, 64, 64),
+            (True, 1, 128, 0),
+            (True, 1, None, 0),
+            (False, 1, 16, 0),
+            (None, 1, None, 0),
+            (True, 2, 16, 0),
+        ],
+    )
+    def test_parallel_sample_reserves_all_outputs(
+        self, cache: bool | None, replicas: int, page: int | None, credit: int
+    ) -> None:
+        from sieval.cli.session import _kv_token_budget
+
+        budget = _kv_token_budget(
+            self._deployment(
+                kv_capacity_tokens=65536,
+                context_tokens=4096,
+                replicas=replicas,
+                prefix_cache_enabled=cache,
+                shared_prefix_page_tokens=page,
+            )
+        )
+        assert budget is not None
+        # 96 tokens with a 16-token page leaves five complete prefix pages.
+        # The first sample pays for them. The last page remains private.
+        assert budget.weight(8, 512, prompt_tokens=96) == 8 * 608 - 7 * credit
+        assert budget.weight(1, 512, prompt_tokens=96) == 608
+        assert budget.weight(8, 512, prompt_tokens=0) == 8 * 512
+        assert budget.weight(8, 512) == 8 * 4096
+        assert budget.weight(8, None, prompt_tokens=96) == 8 * 4096
+        assert budget.weight(8, 4001, prompt_tokens=96) == 8 * 4096
+
+    def test_admission_hint_does_not_change_binding(self) -> None:
+        from dataclasses import replace
+
+        deployment = self._deployment(kv_capacity_tokens=65536, context_tokens=4096)
+        observed = replace(deployment.facts, shared_prefix_page_tokens=16)
+        assert replace(deployment, facts=observed).fingerprint == deployment.fingerprint
+
     def test_no_facts_or_not_launched_gives_none(self) -> None:
         from sieval.cli.session import _kv_token_budget
 

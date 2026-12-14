@@ -59,8 +59,14 @@ models:
   `KV: <tokens> x <replicas>`.
 - **Size.** Each sequence reserves its rendered prompt plus its final
   generation limit, capped at the context window. With 6000 input tokens
-  and a 1024-token limit, an `n: 4` request reserves 28,096 tokens if the
-  context fits. Missing either count reserves one full window per sequence.
+  and a 1024-token limit, an `n: 4` request starts at 28,096 tokens if
+  the context fits. When a local SGLang engine reports a single data
+  parallel rank, radix caching enabled and a page size, Auto discounts
+  the complete prefix pages for each additional
+  sample in that request. The last prompt token stays private. With
+  16-token pages, that saves 3 × 374 × 16 tokens. The full output limit
+  remains reserved for each sample. No reuse is assumed across requests.
+  Missing either token count reserves one full window per sequence.
   SiEval reuses the output budget's count. For unsized requests it asks
   the engine's `/tokenize` once, with up to eight concurrent counts per
   root and a five-second deadline for optional counting. This estimate
@@ -80,9 +86,13 @@ model, the run's top level) `auto` is refused before launch. Per-task
 ### Engine feedback
 
 An active root samples `/v1/loads` every second on asyncio, even without
-waiters. Two consecutive
-readings with a queue, or one queued reading at 95% KV usage or above,
-halve the admission budget. Existing work drains.
+waiters. A queue at 95% KV usage or above halves the budget immediately.
+Below that threshold, Auto compares two consecutive queued readings.
+Rising usage during prefill leaves a 10% margin on the original pool.
+Flat or falling usage halves the current budget when reservations fit
+within it. While earlier work still exceeds a reduced budget, another
+ordinary queue signal cannot reduce the backlog, so Auto lets it drain.
+Neither case cancels requests or raises a lower budget.
 
 Without a queue, two consecutive readings at or above 95% KV usage leave
 a 10% margin on the original pool. Further high readings do not compound

@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- Auto admission for parallel samples on local SGLang can now account for
+  prefix pages shared within one request. It requires explicit evidence
+  of a single data-parallel rank, enabled radix caching and a page size.
+  Each continuation retains its full output reservation. Missing evidence
+  keeps the previous estimate. Request limits and scoring are unchanged.
+- Auto avoids repeated budget cuts while earlier requests drain after a
+  reduction. A growing KV pool with a queue leaves a margin during prefill.
+  A queue at 95% KV usage still halves the budget immediately.
+
 ## [0.21.0] - 2026-12-14
 
 ### Added

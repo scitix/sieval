@@ -153,6 +153,7 @@ class AdaptiveKVAdmissionBudget(KVAdmissionBudget):
         probe: LoadProbe,
         interval: float = 1.0,
         busy: float = 0.95,
+        shared_prefix_page_tokens: int | None = None,
     ) -> None:
         super().__init__(capacity, context=context, headroom=headroom)
         if not interval > 0:
@@ -162,29 +163,38 @@ class AdaptiveKVAdmissionBudget(KVAdmissionBudget):
         self._probe = probe
         self._interval = interval
         self._busy = busy
+        self._page = (
+            _at_least("shared_prefix_page_tokens", shared_prefix_page_tokens)
+            if shared_prefix_page_tokens is not None
+            else None
+        )
         self.count_slots = anyio.CapacityLimiter(8)
         self._static = capacity
         self._step = (capacity + 9) // 10
         self._hot = False
-        self._queued = self._healthy = self._missing = 0
+        self._queued_at: float | None = None
+        self._healthy = self._missing = 0
         self._sampler: asyncio.Task[None] | None = None
         self.cuts = self.fallbacks = 0
 
     def weight(
         self, n: int, max_tokens: int | None, *, prompt_tokens: int | None = None
     ) -> int:
-        """Charge the rendered prompt and final limit for each sequence.
-
-        Avoid assuming prefix sharing or a particular prompt length.
-        """
+        """Reserve every continuation and allow partial intra-request reuse."""
         _at_least("n", n)
         if prompt_tokens is None or max_tokens is None:
             self.fallbacks += 1
             return n * self._context
-        return n * min(
-            self._context,
-            _at_least("prompt_tokens", prompt_tokens, minimum=0) + max_tokens,
-        )
+        prompt = _at_least("prompt_tokens", prompt_tokens, minimum=0)
+        full = n * min(self._context, prompt + max_tokens)
+        if self._page is None or n == 1 or prompt + max_tokens > self._context:
+            return full
+        # SGLang prefills the common prompt before expanding parallel
+        # samples. Only complete pages before the last input token can
+        # be shared. Keep the tail and every output private. Never take
+        # credit across requests, even if the inputs happen to match.
+        shared = (max(0, prompt - 1) // self._page) * self._page
+        return full - (n - 1) * shared
 
     async def _acquire(self, tokens: int) -> None:
         if self._sampler is None or self._sampler.done():
@@ -192,7 +202,8 @@ class AdaptiveKVAdmissionBudget(KVAdmissionBudget):
             # across short bursts could leave no time for recovery.
             self._capacity = self._static
             self._hot = False
-            self._queued = self._healthy = self._missing = 0
+            self._queued_at = None
+            self._healthy = self._missing = 0
             # The root outlives individual samples. Never retain the first
             # caller's request log or count probes as model attempts.
             self._sampler = asyncio.get_running_loop().create_task(
@@ -206,29 +217,39 @@ class AdaptiveKVAdmissionBudget(KVAdmissionBudget):
             if self._held or self._waiters:
                 await self._observe()
 
+    def _leave_margin(self) -> None:
+        self._capacity = min(self._capacity, max(1, self._static - self._step))
+
     def _update(self, load: EngineLoad | None) -> None:
         """Distinguish useful KV occupancy from an engine backlog."""
         previous = self._capacity
         if load is None:
             self._hot = False
-            self._healthy = self._queued = 0
+            self._queued_at = None
+            self._healthy = 0
             self._missing += 1
             if self._missing >= 3:
                 self._capacity = self._static
         else:
             self._missing = 0
             hot = load.token_usage >= self._busy
-            self._queued = self._queued + 1 if load.waiting else 0
-            if self._queued >= 2 or (load.waiting and hot):
-                self._capacity = max(1, self._capacity // 2)
-                self._healthy = self._queued = 0
+            prior = self._queued_at
+            self._queued_at = load.token_usage if load.waiting else None
+            if load.waiting and (hot or prior is not None):
+                # Parallel prefill can grow the queue while filling an
+                # otherwise idle pool. Leave a margin during that growth.
+                # A hot queue still warrants immediate backoff.
+                if not hot and prior is not None and load.token_usage > prior:
+                    self._leave_margin()
+                elif hot or self._held <= self._capacity:
+                    # Cutting again while earlier reservations still exceed
+                    # the reduced limit cannot drain them any faster.
+                    self._capacity = max(1, self._capacity // 2)
+                self._healthy = 0
+                self._queued_at = None
             elif hot:
-                # A full pool can be productive. Leave a single margin only
-                # after confirmation, and never undo a prior queue cut here.
                 if self._hot:
-                    self._capacity = min(
-                        self._capacity, max(1, self._static - self._step)
-                    )
+                    self._leave_margin()
                 self._healthy = 0
             elif load.waiting or load.token_usage >= self._busy * 0.9:
                 self._healthy = 0
