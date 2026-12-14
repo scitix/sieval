@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- Candidate GPU images can check warm-cache prompt coverage and top-logprob breadth with paired engine launches.
+
 ## [0.20.0] - 2026-12-14
 
 ### Changed
