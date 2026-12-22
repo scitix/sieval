@@ -1108,6 +1108,32 @@ async def _plugin_run(tmp_path, cls, **cfg):
 
 class TestPerStageRollback:
     @pytest.mark.anyio
+    @pytest.mark.parametrize("change_call", [True, False])
+    async def test_recheck_rendered_request(self, tmp_path, plugin, change_call):
+        pkg, load = plugin
+        _edit(
+            pkg,
+            "task.py",
+            'model_type = "chat"',
+            'model_type = "chat"\n    replay_infer = True',
+        )
+        await _plugin_run(tmp_path, load())
+        if change_call:
+            _edit(
+                pkg,
+                "task.py",
+                'pre["prompt"][0]["content"]',
+                'pre["prompt"][0]["content"] + "?"',
+            )
+        else:
+            _edit(pkg, "task.py", 'raw["question"]', 'str(raw["question"])')
+        plan = await _plugin_plan(tmp_path, load())
+        _, _, model, _, _ = await _plugin_run(tmp_path, load(), resume=True)
+        assert (
+            plan["to_infer"] == model.call_count == (len(SAMPLES) if change_call else 0)
+        )
+
+    @pytest.mark.anyio
     @pytest.mark.parametrize("same_directory", [True, False])
     async def test_report_only_argument_needs_no_judge(
         self, tmp_path, plugin, same_directory

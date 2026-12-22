@@ -978,6 +978,16 @@ class Model:
         """Use a recorded token count only for an identical sized request."""
         trace = current_trace()
         assert trace is not None
+        try:
+            return self._match_previous(req)
+        except ReplayMiss:
+            if trace.offline:
+                raise
+            return None
+
+    def _match_previous(self, req: Request) -> ModelOutput | None:
+        trace = current_trace()
+        assert trace is not None
         scope = current_overflow_scope()
         sizing = scope.sizing if scope is not None and scope.model is self else None
         if sizing is not None and trace.reused < len(trace.previous):

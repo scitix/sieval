@@ -133,3 +133,121 @@ async def test_second_request_changes_replays_only_first(tmp_path):
     rec = (await load(task, runner.root_dir))[0]
     assert rec.infer_result[0].texts == ["2"]
     assert rec.stage == TaskStage.FINAL
+
+
+class Judged(Direct):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._judge = MockCountingChatModel(default_answer="yes")
+
+    async def feedback(self, post, ctx):
+        from sieval.core.tasks.records import (
+            GRADER_OUTPUT_KEY,
+            build_judgement_record,
+            build_rollout_judgement,
+        )
+        from sieval.core.utils.serialization import obj_to_dict
+
+        vote = await self._judge.agenerate("Grade " + ctx.raw_sample["answer"])
+        right = vote.texts == ["yes"] and ctx.raw_sample.get("enabled", True)
+        detail = {GRADER_OUTPUT_KEY: obj_to_dict(vote, False)}
+        return True, build_judgement_record(
+            ctx.raw_sample["answer"], [build_rollout_judgement(0, right, extra=detail)]
+        )
+
+
+@pytest.mark.anyio
+async def test_regrade_uses_matching_judge_request_only(tmp_path):
+    first, task, _ = make_runner(tmp_path, SAMPLES, cls=Judged)
+    await first.arun()
+    assert task._judge.call_count == 3
+    rows = [dict(SAMPLES[0], enabled=False), dict(SAMPLES[1], answer="7"), SAMPLES[2]]
+    runner, task, model = make_runner(tmp_path, rows, resume=True, cls=Judged)
+    await runner.arun()
+    assert model.call_count == 0
+    assert task._judge.call_count == 1
+    records = await load(task, runner.root_dir)
+    assert not records[0].feedback_result["n_correct"]
+    assert records[1].feedback_result["reference"] == "7"
+
+
+class Iterating(Direct):
+    replay_infer = True
+
+    async def infer(self, pre, ctx):
+        text = pre["prompt"][0]["content"]
+        if ctx.iteration:
+            text += str(ctx.feedback_result["reference"])
+        return await self.model.agenerate(text)
+
+    async def feedback(self, post, ctx):
+        _, vote = await super().feedback(post, ctx)
+        return ctx.iteration == 1, vote
+
+
+@pytest.mark.anyio
+async def test_changed_feedback_replays_matching_first_turn_only(tmp_path):
+    first, _, model = make_runner(
+        tmp_path, SAMPLES[:1], cls=Iterating, max_iterations=2
+    )
+    await first.arun()
+    assert model.call_count == 2
+    runner, task, model = make_runner(
+        tmp_path,
+        [dict(SAMPLES[0], answer="7")],
+        cls=Iterating,
+        max_iterations=2,
+        resume=True,
+    )
+    await runner.arun()
+    assert model.call_count == 1
+    result = (await load(task, runner.root_dir))[0]
+    assert result.stage == TaskStage.FINAL
+    assert result.iteration == 1
+    assert result.feedback_result["reference"] == "7"
+
+
+@pytest.mark.anyio
+async def test_repeat_slot_is_part_of_request_reuse(tmp_path):
+    first, _, _ = make_runner(tmp_path, [dict(SAMPLES[0], repeat_index=0)])
+    await first.arun()
+    runner, _, model = make_runner(
+        tmp_path, [dict(SAMPLES[0], repeat_index=1)], resume=True
+    )
+    await runner.arun()
+    assert model.call_count == 1
+
+
+class Reworded(Direct):
+    replay_infer = True
+
+    async def preprocess(self, raw, ctx):
+        return await super().preprocess(dict(raw), ctx)
+
+
+class Forwarded(Direct):
+    replay_infer = True
+
+    async def infer(self, pre, ctx):
+        return await self.model.agenerate(pre["prompt"][0]["content"] + "?", n=self._n)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(("cls", "calls"), [(Reworded, 0), (Forwarded, 1)])
+async def test_check_sent_input_after_code_change(tmp_path, cls, calls):
+    first, _, _ = make_runner(tmp_path, SAMPLES[:1])
+    await first.arun()
+    runner, _, model = make_runner(tmp_path, SAMPLES[:1], cls=cls, resume=True)
+    await runner.arun()
+    assert model.call_count == calls
+
+
+@pytest.mark.anyio
+async def test_no_replay_without_evidence(tmp_path):
+    first, _, _ = make_runner(tmp_path, SAMPLES[:1], record_meta=False)
+    await first.arun()
+    runner, _, model = make_runner(
+        tmp_path, [dict(SAMPLES[0], answer="7")], record_meta=False, resume=True
+    )
+    await runner.arun()
+    assert model.call_count == 1

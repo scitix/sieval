@@ -276,6 +276,9 @@ class TaskLoader:
             str | int, dict[TaskStage, ShardOffsetWithIteration]
         ] = {}
 
+        # Populated only for tasks with iteration shards. Keep offsets, never
+        # the responses of all past turns.
+        self._turns: dict[tuple[str | int, int], OffsetMeta] = {}
         self._root_dir = root_dir
         self._report_path = self._root_dir / "report.json"
 
@@ -639,8 +642,12 @@ class TaskLoader:
         self._all_stage_offsets = {}
         idx_files = await run_sync(self._collect_idx_files)
 
+        self._turns.clear()
         if not idx_files:
             return
+        keep_turns = getattr(self._task, "replay_infer", False) and any(
+            shard.parent.parent.name != "0" for _, shard in idx_files
+        )
 
         limiter = anyio.CapacityLimiter(self._shard_read_concurrency)
         best_records: dict[str | int, tuple[OffsetMeta, IdxRecord]] = {}
@@ -687,6 +694,12 @@ class TaskLoader:
                         r["offset"],
                         r["length"],
                     )
+                    if keep_turns and stg_val == TaskStage.INFERRED:
+                        key = (sid, it_val)
+                        if _should_replace_offset(
+                            self._turns.get(key), stage_candidate_meta
+                        ):
+                            self._turns[key] = stage_candidate_meta
                     if _should_replace_offset(stage_current_meta, stage_candidate_meta):
                         stage_map[stg_val] = off_with_it
 
@@ -717,6 +730,21 @@ class TaskLoader:
 
         self._all_stage_offsets = all_stage_offsets
         logger.info("Loaded {} samples from the shard indices.", len(self._latest))
+
+    async def recorded_turn(
+        self, sample_id: str | int, iteration: int
+    ) -> TaskContext | None:
+        """Read the old inference snapshot at this turn of the last run only."""
+        offset = self._turns.get((sample_id, iteration))
+        if not offset or offset[0] != self._latest[sample_id].get("run", 0):
+            return None
+        _, _, _, shard, pos, length = offset
+        base = TaskContext(
+            sample_id=sample_id, iteration=iteration, stage=TaskStage.INFERRED
+        )
+        contexts = {sample_id: base}
+        await self._read_shard_items(shard, [(base, pos, length)], contexts, set())
+        return contexts[sample_id]
 
     def prepare_failed_retries(
         self, contexts: dict[str | int, TaskContext], record_each_stage: bool

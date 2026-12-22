@@ -11,9 +11,17 @@ from sieval.core.models.budget import WindowSizing
 from sieval.core.models.overflow import OverflowScope, overflow_scope
 from sieval.core.models.replay import CallTrace, ReplayMiss, trace_calls
 from sieval.core.tasks.context import TaskContext, TaskStage, TaskStageOutput
-from sieval.core.tasks.run_meta import model_call_key
+from sieval.core.tasks.records import iter_grader_outputs
+from sieval.core.tasks.run_meta import digest, judge_identities, model_call_key
 from sieval.core.tasks.task import Task
 from sieval.core.utils.meta import build_stage_meta
+
+
+def candidate_roles(model: Model, ctx: TaskContext) -> dict[int, str]:
+    """Equal prompts at distinct sample, repeat and turn positions are independent."""
+    return {
+        id(model): digest(["candidate", ctx.sample_id, ctx.repeat_index, ctx.iteration])
+    }
 
 
 def responses(value: Any) -> list[ModelOutput]:
@@ -40,10 +48,46 @@ def recorded_calls(
     return pairs
 
 
+def judge_roles(task: Task, weights: dict[str, str]) -> dict[int, str]:
+    """Bind the slot to one role, model, request defaults and weight version."""
+    models = task.judge_models()
+    if len({id(model) for model in models.values()}) != len(models):
+        return {}
+    return {
+        id(models[judge["role"]]): digest(judge)
+        for judge in judge_identities(models, {}, weights=weights)
+    }
+
+
+def recorded_judges(ctx: TaskContext) -> list[tuple[str, ModelOutput]]:
+    """Use only complete, ordered, text grader responses from this record."""
+    if ctx.iteration or ctx.stage != TaskStage.FINAL:
+        return []
+    outputs = []
+    for item in iter_grader_outputs(ctx.feedback_result):
+        if (
+            not isinstance(item.get("model"), dict)
+            or not isinstance(item.get("texts"), list)
+            or not all(isinstance(text, str) for text in item["texts"])
+            or any(k in item for k in ("tool_calls", "choice_logprobs"))
+        ):
+            return []
+        try:
+            outputs.append(ModelOutput(**item))
+        except TypeError:
+            return []
+    return recorded_calls(ctx, TaskStage.FEEDBACK, outputs)
+
+
 def legacy_request(old: TaskContext, model: Model) -> dict[str, object] | None:
     """Only the audited, direct, text-only OpenAI chat path can be reconstructed."""
     entries = old.stage_meta.get(TaskStage.INFERRED.value)
-    if not entries or len(entries) != 1 or "identity" in entries[0]:
+    if (
+        old.repeat_index is not None
+        or not entries
+        or len(entries) != 1
+        or "identity" in entries[0]
+    ):
         return None
     entry = entries[0]
     if entry.get("version", "").partition("+")[0] != "0.21.1" or entry.get(
@@ -92,7 +136,7 @@ async def refresh(
     if not previous or old.iteration or old.repeat_index != fresh.repeat_index:
         return None
     trace = CallTrace(
-        {id(model): "candidate"}, previous, offline=True, legacy_chat=legacy
+        candidate_roles(model, fresh), previous, offline=True, legacy_chat=legacy
     )
     try:
         with trace_calls(CallTrace({}, offline=True)):
