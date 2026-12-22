@@ -16,6 +16,7 @@ from datasets import DatasetDict as HFDatasetDict
 from sieval.community import advanced_if as community_advanced_if
 from sieval.core.models import ModelOutput, Request, Response, UsageStats
 from sieval.core.models.chat_model import ChatModel
+from sieval.core.runners import TaskRunner
 from sieval.core.tasks import (
     GRADER_OUTPUT_KEY,
     TaskContext,
@@ -27,7 +28,7 @@ from sieval.core.tasks.metrics import interval_declaration_problems
 from sieval.datasets.advanced_if import AdvancedIFDataset, AdvancedIFDatasetSample
 from sieval.tasks import advanced_if_0shot_gen
 from sieval.tasks.advanced_if_0shot_gen import AdvancedIFZeroShotGenTask
-from tests.conftest import HandlerTransport, prompt_of
+from tests.conftest import HandlerTransport, MockDataset, make_config, prompt_of
 
 COMPLEX = "complex_if_single_turn_v5"
 STEERABILITY = "system_steerability_v2"
@@ -578,3 +579,26 @@ async def test_a_context_overflow_is_judged_as_the_blank_answer_it_is():
     assert judgement["n_correct"] == 0
     assert judgement["rollouts"][0]["score"] == 0.0
     assert grader.last_prompt is not None and "resp= rubrics" in grader.last_prompt
+
+
+@pytest.mark.anyio
+async def test_resume_rubric_changes_only_the_judge_request(tmp_path):
+    def runner(rubrics, verdict, **options):
+        model = _ScriptedChatModel(reply="A rhyming story.", model="candidate")
+        grader = _ScriptedChatModel(
+            reply=_judge_reply({"question_1": verdict}, verdict), model="o3-mini"
+        )
+        rows = MockDataset([dict(_sample(rubrics=rubrics))])
+        task = AdvancedIFZeroShotGenTask(rows, model, grader=grader)
+        return TaskRunner(task, make_config(tmp_path, **options)), model, grader
+
+    initial, model, judge = runner(("Does it rhyme?",), "Yes")
+    assert (await initial.arun())["score"] == 100
+    assert model.last_prompt and judge.last_prompt.endswith("rubrics=1")
+
+    updated, model, judge = runner(
+        ("Does it rhyme?", "Is it a haiku?"), "No", resume=True
+    )
+    assert (await updated.arun())["score"] == 0
+    assert model.last_prompt is None
+    assert judge.last_prompt.endswith("rubrics=2")

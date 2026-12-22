@@ -228,6 +228,10 @@ class PlatinumMathGenTask(
 ):
     """Base for one PlatinumBench math subset; leaves set :attr:`subset`."""
 
+    replay_infer = True
+    legacy_chat_prompt = True
+    postprocess_from_inference = True
+
     #: The `madrylab/platinum-bench` config this task scores. The single source
     #: of truth for it: the dataset must be narrowed to this subset, which
     #: `setup()` enforces.

@@ -98,6 +98,8 @@ class ARCEasyFewShotClpTask(
         dict[str, float | str | list[float] | dict[str, str]],
     ]
 ):
+    replay_infer = True
+
     requires = TaskRequirements(
         sampled_logprobs=True, min_top_logprobs=DEFAULT_CLP_LOGPROBS
     )

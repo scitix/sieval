@@ -326,6 +326,10 @@ class WikiSQLZeroShotGenTask(
         dict[str, float | str],
     ]
 ):
+    replay_infer = True
+    legacy_chat_prompt = True
+    postprocess_from_inference = True
+
     def __init__(
         self,
         dataset,

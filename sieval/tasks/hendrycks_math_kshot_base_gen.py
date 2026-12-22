@@ -133,6 +133,8 @@ class HendrycksMathFewShotBaseGenTask(
         dict[str, float | str | list[float] | dict[str, str]],
     ]
 ):
+    replay_infer = True
+
     def __init__(
         self,
         dataset,

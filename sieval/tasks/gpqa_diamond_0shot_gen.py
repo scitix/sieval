@@ -68,6 +68,10 @@ class GPQADiamondZeroShotGenTask(
     different answer orderings (default 4, same as simple-evals).
     """
 
+    replay_infer = True
+    legacy_chat_prompt = True
+    postprocess_from_inference = True
+
     def __init__(
         self, dataset, model, name: str | None = None, seed: int = 0, n_repeats: int = 4
     ):

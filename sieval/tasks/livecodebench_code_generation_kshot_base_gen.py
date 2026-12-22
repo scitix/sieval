@@ -133,6 +133,9 @@ class LiveCodeBenchCodeGenerationFewShotBaseGenTask(
         dict[str, float | str | list[float] | dict[str, str]],
     ]
 ):
+    replay_infer = True
+    postprocess_from_inference = True
+
     services = frozenset({CODE_EVAL})
 
     def __init__(
