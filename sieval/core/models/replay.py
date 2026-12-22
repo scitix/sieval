@@ -55,6 +55,14 @@ def request_fingerprint(
         return None
 
 
+def response_fingerprint(output: object) -> str | None:
+    """Snapshot the raw response before a task can mutate it in place."""
+    try:
+        return fingerprint_mapping(obj_to_dict(output, False))
+    except (ValueError, TypeError):
+        return None
+
+
 @dataclass
 class CallTrace:
     """Each slot is consumed once, in call order. A miss ends replay."""
@@ -64,7 +72,8 @@ class CallTrace:
     offline: bool = False
     legacy_chat: dict[str, object] | None = None
     keys: list[str | None] = field(default_factory=list)
-    outputs: list[ModelOutput | None] = field(default_factory=list)
+    outputs: list[str | None] = field(default_factory=list)
+    missed: bool = False
     reused: int = 0
     pending: dict[int, int] = field(default_factory=dict)
 
@@ -83,6 +92,7 @@ class CallTrace:
         self, model: "Model", projected: Request, prepared: PreparedRequest
     ) -> int:
         if self.offline:
+            self.missed = True
             raise ReplayMiss
         self.keys.append(self.key(model, projected, prepared))
         self.outputs.append(None)
@@ -92,7 +102,7 @@ class CallTrace:
         self, model: "Model", projected: Request, prepared: PreparedRequest
     ) -> ModelOutput | None:
         pos = len(self.keys)
-        if pos == self.reused and pos < len(self.previous):
+        if not self.missed and pos == self.reused and pos < len(self.previous):
             key, output = self.previous[pos]
             current = self.key(model, projected, prepared)
             if self.legacy_chat is not None:
@@ -109,7 +119,7 @@ class CallTrace:
                     raise ReplayMiss
             if current is not None and (current == key or self.legacy_chat is not None):
                 self.keys.append(current)
-                self.outputs.append(output)
+                self.outputs.append(response_fingerprint(output))
                 self.reused += 1
                 return output
         if self.offline:
@@ -118,14 +128,16 @@ class CallTrace:
 
     def stamps(self, outputs: list[object]) -> dict[str, str | None]:
         """Exclude partial, retried or reordered calls and transformed answers."""
-        if len(self.keys) != len(outputs) or any(k is None for k in self.keys):
+        if self.missed or len(self.keys) != len(outputs):
             return {}
-        for actual, stored in zip(self.outputs, outputs, strict=True):
-            if actual is None:
+        stamps: dict[str, str | None] = {}
+        for i, stored in enumerate(outputs):
+            key, original = self.keys[i], self.outputs[i]
+            if not key or not original or original != response_fingerprint(stored):
                 return {}
-            if actual is not stored and obj_to_dict(actual, False) != stored:
-                return {}
-        return {f"request.{i}": key for i, key in enumerate(self.keys)}
+            stamps[f"request.{i}"] = key
+            stamps[f"response.{i}"] = original
+        return stamps
 
 
 _SCOPE: ContextVar[CallTrace | None] = ContextVar("stage_calls", default=None)

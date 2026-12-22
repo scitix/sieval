@@ -6,10 +6,21 @@ AI-Generated Code - GPT-6 (OpenAI)
 from dataclasses import replace
 from typing import Any
 
-from sieval.core.models import Model, ModelOutput
+from sieval.core.models import (
+    CapabilityEvidence,
+    Model,
+    ModelIdentity,
+    ModelOutput,
+    ModelProvenance,
+)
 from sieval.core.models.budget import WindowSizing
 from sieval.core.models.overflow import OverflowScope, overflow_scope
-from sieval.core.models.replay import CallTrace, ReplayMiss, trace_calls
+from sieval.core.models.replay import (
+    CallTrace,
+    ReplayMiss,
+    response_fingerprint,
+    trace_calls,
+)
 from sieval.core.tasks.context import TaskContext, TaskStage, TaskStageOutput
 from sieval.core.tasks.records import iter_grader_outputs
 from sieval.core.tasks.run_meta import digest, judge_identities, model_call_key
@@ -39,10 +50,13 @@ def recorded_calls(
     if not entries or len(entries) != 1 or entries[0].get("context_overflow"):
         return []
     keys = entries[0].get("identity") or {}
+    if keys.get(f"request.{len(outputs)}"):
+        return []
     pairs = []
     for index, output in enumerate(outputs):
         key = keys.get(f"request.{index}")
-        if not key:
+        recorded = keys.get(f"response.{index}")
+        if not key or not recorded or response_fingerprint(output) != recorded:
             return []
         pairs.append((key, output))
     return pairs
@@ -73,8 +87,23 @@ def recorded_judges(ctx: TaskContext) -> list[tuple[str, ModelOutput]]:
         ):
             return []
         try:
-            outputs.append(ModelOutput(**item))
-        except TypeError:
+            # Grader records flatten typed provenance into plain JSON.
+            # Feedback can inspect these fields just as on a live call.
+            model = dict(item["model"])
+            model.setdefault("api_base", None)
+            if model.get("provenance") is not None:
+                provenance = dict(model["provenance"])
+                provenance["model_identity"] = ModelIdentity(
+                    **provenance["model_identity"]
+                )
+                if provenance.get("capabilities") is not None:
+                    provenance["capabilities"] = CapabilityEvidence(
+                        **provenance["capabilities"]
+                    )
+                model["provenance"] = ModelProvenance(**provenance)
+            fields: dict[str, Any] = {**item, "model": model}
+            outputs.append(ModelOutput(**fields))
+        except (KeyError, TypeError, ValueError):
             return []
     return recorded_calls(ctx, TaskStage.FEEDBACK, outputs)
 
@@ -139,9 +168,10 @@ async def refresh(
         candidate_roles(model, fresh), previous, offline=True, legacy_chat=legacy
     )
     try:
-        with trace_calls(CallTrace({}, offline=True)):
+        probe = CallTrace({}, offline=True)
+        with trace_calls(probe):
             pre = await task.preprocess(fresh.raw_sample, fresh)
-        if isinstance(pre, TaskStageOutput):
+        if probe.missed or isinstance(pre, TaskStageOutput):
             return None
         meta = build_stage_meta()
         meta["identity"] = stamp
@@ -150,17 +180,23 @@ async def refresh(
             result = await task.infer(pre, current)
     except ReplayMiss:
         if trace.reused and trace.reused < len(previous):
-            prefixes[fresh.sample_id] = CallTrace(trace.roles, previous[: trace.reused])
+            prefix = previous[: trace.reused]
+            if all(
+                response_fingerprint(out) == trace.outputs[i]
+                for i, (_, out) in enumerate(prefix)
+            ):
+                prefixes[fresh.sample_id] = CallTrace(trace.roles, prefix)
         return None
     except Exception:
         # Execution owns normal errors, retry classification and diagnostics.
         return None
-    if trace.reused != len(previous) or not trace.stamps(list(responses(result))):
+    stamps = trace.stamps(list(responses(result)))
+    if trace.reused != len(previous) or not stamps:
         return None
     stages = {**old.stage_meta, TaskStage.PREPROCESSED.value: [meta]}
     if legacy is not None:
         inferred = dict(stages[TaskStage.INFERRED.value][0])
-        inferred["identity"] = trace.stamps(list(responses(result)))
+        inferred["identity"] = stamps
         stages[TaskStage.INFERRED.value] = [inferred]
     return replace(
         old,

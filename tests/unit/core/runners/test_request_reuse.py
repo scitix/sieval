@@ -4,6 +4,7 @@ AI-Generated Code - GPT-6 (OpenAI)
 """
 
 import json
+from contextlib import suppress
 
 import pytest
 
@@ -149,7 +150,13 @@ class Judged(Direct):
         from sieval.core.utils.serialization import obj_to_dict
 
         vote = await self._judge.agenerate("Grade " + ctx.raw_sample["answer"])
-        right = vote.texts == ["yes"] and ctx.raw_sample.get("enabled", True)
+        right = (
+            vote.model["provenance"].dialect_id == "openai_chat"
+            and vote.model["provenance"].model_identity.requested_model_id
+            == "mock-chat"
+            and vote.texts == ["yes"]
+            and ctx.raw_sample.get("enabled", True)
+        )
         detail = {GRADER_OUTPUT_KEY: obj_to_dict(vote, False)}
         return True, build_judgement_record(
             ctx.raw_sample["answer"], [build_rollout_judgement(0, right, extra=detail)]
@@ -251,3 +258,73 @@ async def test_no_replay_without_evidence(tmp_path):
     )
     await runner.arun()
     assert model.call_count == 1
+
+
+class WithFallback(Direct):
+    replay_infer = True
+
+    async def infer(self, pre, ctx):
+        try:
+            return await self.model.agenerate(pre["prompt"])
+        except Exception:
+            return await self.model.agenerate(SAMPLES[0]["question"])
+
+
+@pytest.mark.anyio
+async def test_infer_catching_a_miss_cannot_replay_a_fallback(tmp_path):
+    first, _, _ = make_runner(tmp_path, SAMPLES[:1], cls=WithFallback)
+    await first.arun()
+    runner, task, model = make_runner(
+        tmp_path, SAMPLES[1:2], cls=WithFallback, resume=True
+    )
+    await runner.arun()
+    assert model.call_count == 1
+    assert (await load(task, runner.root_dir))[0].infer_result.texts == ["5"]
+
+
+class Transformed(Direct):
+    replay_infer = True
+
+    async def infer(self, pre, ctx):
+        result = await self.model.agenerate(pre["prompt"])
+        result.texts[0] += "!"
+        return result
+
+
+@pytest.mark.anyio
+async def test_in_place_transformation_is_not_a_recorded_response(tmp_path):
+    first, _, _ = make_runner(tmp_path, SAMPLES[:1], cls=Transformed)
+    await first.arun()
+    runner, task, model = make_runner(
+        tmp_path, [dict(SAMPLES[0], answer="7")], cls=Transformed, resume=True
+    )
+    await runner.arun()
+    assert (await load(task, runner.root_dir))[0].infer_result.texts == ["2!"]
+    assert model.call_count == 1
+
+
+class CallsWhileRendering(Direct):
+    async def preprocess(self, raw, ctx):
+        with suppress(Exception):
+            await self.model.agenerate("Classify " + raw["question"])
+        return await super().preprocess(raw, ctx)
+
+
+@pytest.mark.anyio
+async def test_older_prompt_comparison_never_sends_from_plan(tmp_path):
+    from tests.unit.core.runners.test_stage_resume import _strip_identities
+
+    first, _, _ = make_runner(tmp_path, SAMPLES[:1])
+    await first.arun()
+    _strip_identities(first.root_dir)
+    model = MockCountingChatModel(answers=ANSWERS)
+    task = CallsWhileRendering(dataset=MockDataset(SAMPLES[:1]), model=model, name="qa")
+    plan = TaskRunner(
+        task,
+        make_config(
+            tmp_path, result_dir=str(tmp_path / "plan"), resume=str(first.root_dir)
+        ),
+        legacy_match={"data": True, "inference": True},
+    )
+    work = await plan.plan_run()
+    assert (model.call_count, work["to_infer"]) == (0, 1)

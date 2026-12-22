@@ -2866,8 +2866,12 @@ class TaskRunner:
     async def _current_prompt_digest(self, ctx: TaskContext) -> str | None:
         """What this run's ``preprocess`` makes of *ctx*'s sample, digested."""
         fresh = self._task.make_context(ctx.sample_id)
+        probe = CallTrace({}, offline=True)
         try:
-            result = await self._task.preprocess(fresh.raw_sample, fresh)
+            with trace_calls(probe):
+                result = await self._task.preprocess(fresh.raw_sample, fresh)
+            if probe.missed:
+                return None
         except Exception as exc:
             logger.warning("preprocess failed for {}: {}", ctx.sample_id, exc)
             return None

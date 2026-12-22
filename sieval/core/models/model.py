@@ -96,7 +96,7 @@ from .overflow import (
     overflow_output,
 )
 from .reconcile import CheckStage, DeferredCheck, RuntimeBindingPlan
-from .replay import ReplayMiss, current_trace
+from .replay import ReplayMiss, current_trace, response_fingerprint
 from .request_log import (
     LimiterLoad,
     observe_call,
@@ -865,14 +865,18 @@ class Model:
             trace.pending[id(response)] = slot
         return response
 
-    def _output(self, response: Response) -> ModelOutput:
+    def _output(
+        self, response: Response, budget: dict[str, JSONValue] | None = None
+    ) -> ModelOutput:
         output = response_to_model_output(self.meta(), response)
+        if budget is not None:
+            output.budget = budget
         trace = current_trace()
         if (
             trace is not None
             and (slot := trace.pending.pop(id(response), None)) is not None
         ):
-            trace.outputs[slot] = output
+            trace.outputs[slot] = response_fingerprint(output)
         return output
 
     def _request_log_model(self) -> dict[str, JSONValue]:
@@ -981,6 +985,8 @@ class Model:
         try:
             return self._match_previous(req)
         except ReplayMiss:
+            # Task code may catch the miss and try a different request.
+            trace.missed = True
             if trace.offline:
                 raise
             return None
@@ -1111,7 +1117,7 @@ class Model:
                     prompt_tokens=prompt_tokens,
                     count_attempted=count_attempted,
                 )
-            output = self._output(response)
+            output = self._output(response, budget)
         except Exception as exc:
             message = context_overflow_message(exc) if scope.model is self else None
             if message is None:
@@ -1127,8 +1133,6 @@ class Model:
                 scope.answered(slot, message)
                 raise
             return self._answer(scope, slot, req, message)
-        if budget is not None:
-            output.budget = budget
         scope.answered(slot, output)
         return output
 
