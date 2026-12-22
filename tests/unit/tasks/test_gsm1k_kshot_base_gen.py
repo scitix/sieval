@@ -9,6 +9,7 @@ from datasets import DatasetDict as HFDatasetDict
 
 from sieval.core.models import ModelOutput, Request, Response, SamplingParams
 from sieval.core.models.gen_model import GenModel
+from sieval.core.runners import TaskRunner
 from sieval.core.tasks import (
     TaskContext,
     build_judgement_record,
@@ -24,7 +25,7 @@ from sieval.tasks.gsm1k_kshot_base_gen import (
     _extract_flexible_answer,
     _extract_strict_answer,
 )
-from tests.conftest import HandlerTransport
+from tests.conftest import HandlerTransport, MockDataset, make_config
 
 
 class _CapturingGenModel(GenModel):
@@ -292,3 +293,18 @@ async def test_report_on_empty_set_reports_zero_for_both_rules():
         # be confused with a difference in how often extraction failed.
         "n_unextracted": 0.0,
     }
+
+
+@pytest.mark.anyio
+async def test_resume_regrades_a_corrected_numeric_target(tmp_path):
+    def runner(answer, **options):
+        model = _CapturingGenModel()
+        task = GSM1KFewShotBaseGenTask(MockDataset([dict(_sample(answer))]), model)
+        return TaskRunner(task, make_config(tmp_path, **options)), model
+
+    first, model = runner("41")
+    assert (await first.arun())["score"] == 0
+    assert model.last_req is not None
+    revised, model = runner("42", resume=True)
+    assert (await revised.arun())["score"] == 100
+    assert model.last_req is None

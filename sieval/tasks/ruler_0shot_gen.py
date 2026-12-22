@@ -138,6 +138,9 @@ class RulerZeroShotGenTask(
         dict[str, float | int | str],
     ]
 ):
+    replay_infer = True
+    postprocess_from_inference = True
+
     @classmethod
     def model_requirements_for(
         cls, context: RequirementContext
@@ -247,7 +250,7 @@ class RulerZeroShotGenTask(
             max_tokens += ctx.raw_sample["think_budget"]
         # Reserved while packing: gen_budget already includes think_budget.
 
-        return await self.model.agenerate(pre, max_tokens=max_tokens)
+        return await self.model.agenerate(pre["prompt"], max_tokens=max_tokens)
 
     async def postprocess(self, inf, ctx):  # noqa: ARG002
         # Open-ended retrieval: the response *is* the answer. A blank response

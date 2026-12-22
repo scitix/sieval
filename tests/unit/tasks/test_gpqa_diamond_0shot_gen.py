@@ -13,6 +13,7 @@ from datasets import Dataset as HFDataset
 from datasets import DatasetDict as HFDatasetDict
 
 from sieval.core.models import ChatModel, Request, Response
+from sieval.core.runners import TaskRunner
 from sieval.core.tasks import (
     TaskContext,
     build_judgement_record,
@@ -28,7 +29,7 @@ from sieval.core.tasks.metrics import (
 )
 from sieval.datasets.gpqa_diamond import GPQADiamondDataset
 from sieval.tasks.gpqa_diamond_0shot_gen import GPQADiamondZeroShotGenTask
-from tests.conftest import HandlerTransport
+from tests.conftest import HandlerTransport, MockCountingChatModel, make_config
 
 N_REPEATS = 4
 # 2 of 5 questions solved: dispersion between problems, and a `p` strictly
@@ -119,3 +120,25 @@ async def test_report_counts_questions_not_copies():
     )
     assert unclustered is not None
     assert hi - lo > unclustered[1] - unclustered[0]
+
+
+@pytest.mark.anyio
+async def test_resume_rechecks_the_permutation_when_the_seed_changes(tmp_path):
+    def runner(seed, **options):
+        model = MockCountingChatModel(default_answer="Answer: A")
+        task = GPQADiamondZeroShotGenTask(_dataset(1), model, seed=seed, n_repeats=1)
+        return TaskRunner(task, make_config(tmp_path, **options)), model
+
+    first, model = runner(6)
+    assert (await first.arun())["score"] == 100
+    assert model.call_count == 1
+
+    # Seeds 6 and 10 leave this one row in the same order.
+    same, model = runner(10, resume=True)
+    assert (await same.arun())["score"] == 100
+    assert model.call_count == 0
+
+    # Seed 0 moves the correct answer from A to C.
+    shuffled, model = runner(0, resume=True)
+    assert (await shuffled.arun())["score"] == 0
+    assert model.call_count == 1

@@ -443,6 +443,9 @@ class MathPerturbZeroShotGenTask[TSample](
 ):
     """Base for one MATH-Perturb testset; leaves supply the sample type."""
 
+    replay_infer = True
+    legacy_chat_prompt = True
+
     def __init__(self, dataset, model, name: str | None = None, k: int = 1, n: int = 1):
         super().__init__(dataset=dataset, model=model, name=name)
         # Environment precondition first: it is the failure that would otherwise

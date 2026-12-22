@@ -68,6 +68,10 @@ class GPQADiamondZeroShotGenTask(
     different answer orderings (default 4, same as simple-evals).
     """
 
+    replay_infer = True
+    legacy_chat_prompt = True
+    postprocess_from_inference = True
+
     def __init__(
         self, dataset, model, name: str | None = None, seed: int = 0, n_repeats: int = 4
     ):
@@ -76,7 +80,8 @@ class GPQADiamondZeroShotGenTask(
         # Pre-compute all permutations with a single sequential RNG,
         # replicating the exact sequence from simple-evals' Random(seed).
         n = len(expanded.test_set)
-        rng = random.Random(seed)
+        self._seed = seed
+        rng = random.Random(self._seed)
         self._permutations = [rng.sample(range(4), 4) for _ in range(n)]
 
     @override

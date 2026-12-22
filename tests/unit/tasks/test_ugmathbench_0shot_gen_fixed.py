@@ -10,6 +10,7 @@ from datasets import DatasetDict as HFDatasetDict
 from sieval.core.datasets import REPEAT_GROUP_COLUMN
 from sieval.core.models import ModelMeta, ModelOutput, Request, Response
 from sieval.core.models.chat_model import ChatModel
+from sieval.core.runners import TaskRunner
 from sieval.core.tasks import (
     TaskAction,
     TaskContext,
@@ -29,7 +30,12 @@ from sieval.tasks.ugmathbench_0shot_gen_fixed import (
     VERSION_COUNT_FIELD,
     UGMathBenchZeroShotGenFixedTask,
 )
-from tests.conftest import HandlerTransport
+from tests.conftest import (
+    HandlerTransport,
+    MockCountingChatModel,
+    MockDataset,
+    make_config,
+)
 
 
 def _sample(
@@ -668,3 +674,25 @@ async def test_the_sampling_block_is_clustered_on_versions_not_problems():
     assert report["pass@1_ci95"] == list(expected)
     assert report["pass@k_ci95"] != report["pass@1_ci95"]
     assert interval_declaration_problems(report) == []
+
+
+@pytest.mark.anyio
+async def test_resume_distinguishes_answer_values_from_answer_count(tmp_path):
+    def runner(answers, **options):
+        model = MockCountingChatModel(default_answer="The final answer is \\boxed{4}")
+        rows = MockDataset([_sample(answer=answers)])
+        task = UGMathBenchZeroShotGenFixedTask(rows, model)
+        return TaskRunner(task, make_config(tmp_path, **options)), model
+
+    initial, model = runner(["4"])
+    assert (await initial.arun())["aacc"] == 100
+    assert model.call_count == 1
+
+    revised, model = runner(["5"], resume=True)
+    assert (await revised.arun())["aacc"] == 0
+    assert model.call_count == 0
+
+    # The prompt asks for one answer per slot and changes its wording for two.
+    expanded, model = runner(["5", "6"], resume=True)
+    assert (await expanded.arun())["fails"] == 0
+    assert model.call_count == 1
