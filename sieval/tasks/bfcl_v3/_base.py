@@ -169,6 +169,8 @@ class BfclV3Task[TSample](
 ):
     """Every stage but the protocol hooks and the group-level rollup."""
 
+    replay_infer = True
+
     #: Set by the protocol mixin.
     UNDERSCORE_TO_DOT: ClassVar[bool]
     #: Set by the group base. Maps every category of this group to its declared

@@ -367,6 +367,9 @@ class IHEvalZeroShotGenTask(
         dict[str, float | str],
     ]
 ):
+    replay_infer = True
+    postprocess_from_inference = True
+
     def __init__(self, dataset, model, name: str | None = None):
         super().__init__(dataset=dataset, model=model, name=name)
 

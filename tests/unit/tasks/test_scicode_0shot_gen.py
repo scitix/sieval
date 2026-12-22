@@ -951,3 +951,36 @@ def test_the_data_file_location_is_not_part_of_the_grader():
     b = _task(_ScriptedChatModel([]), h5_path="/mnt/b/raw_ground.h5").grader_args()
     assert "h5_path" not in a
     assert a == b
+
+
+@pytest.mark.anyio
+async def test_scicode_replays_only_unchanged_steps(tmp_path, monkeypatch):
+    from sieval.core.runners import TaskRunner
+    from tests.conftest import make_config
+
+    monkeypatch.setattr(
+        "sieval.tasks.scicode_0shot_gen.process_hdf5_to_tuple", lambda *_: [None]
+    )
+    data = tmp_path / "data.h5"
+    data.touch()
+    for i, expected in enumerate([2, 0, 1]):
+        second = _substep(
+            "1.2", "def step_b():", ["assert True" if not i else "assert 1"]
+        )
+        if i == 2:
+            second["step_description_prompt"] = "Changed second step"
+        row = {
+            "problem_id": "1",
+            "problem_name": "p",
+            "required_dependencies": "",
+            "sub_steps": [_substep("1.1", "def step_a():", ["assert True"]), second],
+        }
+        model = _ScriptedChatModel([_code_reply("a"), _code_reply("b")])
+        dataset = SciCodeDataset(
+            _hf_dict=HFDatasetDict({"test": HFDataset.from_list([row])})
+        )
+        task = SciCodeZeroShotGenTask(dataset, model, h5_path=str(data))
+        _scripted_eval(task, monkeypatch, [True, True])
+        report = await TaskRunner(task, make_config(tmp_path, resume=bool(i))).arun()
+        assert report["fails"] == 0
+        assert model.calls == expected

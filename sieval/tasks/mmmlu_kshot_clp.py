@@ -81,6 +81,7 @@ from sieval.core.tasks.metrics import (
     SCORE_KEY_FIELD,
     interval_metrics,
 )
+from sieval.core.tasks.run_meta import digest
 from sieval.core.utils.meta import build_stage_meta
 from sieval.datasets import MMMLUDatasetSample
 
@@ -202,6 +203,7 @@ class MMMLUKShotClpTask(
 ):
     """Full MMMLU evaluation with weighted locale/category/subject reporting."""
 
+    replay_infer = True
     requires = TaskRequirements(
         sampled_logprobs=True, min_top_logprobs=DEFAULT_LOGPROBS
     )
@@ -241,6 +243,21 @@ class MMMLUKShotClpTask(
     async def setup(self) -> None:
         if self.n_shot > 0:
             self._ensure_fewshot_pool()
+
+    @override
+    def grader_args(self):
+        # setup removes the reserved demonstrations from the test split.
+        # Keep their rendered content in the request builder identity.
+        pools = self._fewshot_by_group or {}
+        return {
+            **super().grader_args(),
+            "demonstrations": digest(
+                [
+                    (group, [_format_example(row) for row in rows])
+                    for group, rows in sorted(pools.items())
+                ]
+            ),
+        }
 
     @override
     async def preprocess(
@@ -292,7 +309,9 @@ class MMMLUKShotClpTask(
             temperature=0.0,
         )
         scores = _logprobs_to_official_scores(output.top_logprobs or [])
-        return TaskStageOutput(value=scores, meta=build_stage_meta(output))
+        return TaskStageOutput(
+            value=scores, meta=build_stage_meta(output), responses=[output]
+        )
 
     @override
     async def postprocess(

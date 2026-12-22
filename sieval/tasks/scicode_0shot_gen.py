@@ -218,6 +218,7 @@ class SciCodeZeroShotGenTask(
         dict[str, float | str | list[float] | dict[str, str]],
     ]
 ):
+    replay_infer = True
     services = frozenset({CODE_EVAL})
 
     #: Where the test data is mounted, resolved in `setup()`; the same file
@@ -395,7 +396,9 @@ class SciCodeZeroShotGenTask(
 
         # Box the structured per-step code as the stage value while recording
         # token usage from every model call via the stage meta.
-        return TaskStageOutput(value=steps_out, meta=build_stage_meta(*outputs))
+        return TaskStageOutput(
+            value=steps_out, meta=build_stage_meta(*outputs), responses=outputs
+        )
 
     @override
     async def postprocess(self, inf, ctx):

@@ -7,8 +7,11 @@ import asyncio
 
 import pytest
 
+from sieval.core.runners import TaskRunner
+from sieval.tasks import MultiIFZeroShotGenFixedTask
 from sieval.tasks import multi_if_0shot_gen as module
 from sieval.tasks.multi_if_0shot_gen import MultiIFZeroShotGenTask
+from tests.conftest import MockCountingChatModel, MockDataset, make_config
 
 
 def _task() -> MultiIFZeroShotGenTask:
@@ -472,3 +475,32 @@ def test_ensure_punkt_tab_raises_when_the_resource_stays_missing(monkeypatch):
         module._ensure_punkt_tab()
     # And it must only have tried to fetch it once.
     assert downloads == ["punkt_tab"]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("cls", [MultiIFZeroShotGenTask, MultiIFZeroShotGenFixedTask])
+async def test_resume_rechecks_only_the_changed_suffix(tmp_path, cls, monkeypatch):
+    monkeypatch.setattr(module, "_ensure_punkt_tab", lambda: None)
+
+    async def run(row, reply, **options):
+        model = MockCountingChatModel(default_answer=reply)
+        task = cls(MockDataset([row]), model)
+        report = await TaskRunner(task, make_config(tmp_path, **options)).arun()
+        assert report["fails"] == 0
+        return report["score"], model.call_count
+
+    row = _sample()
+    assert await run(_sample(n_turns=2), "alpha the end.") == (100, 2)
+    assert await run(row, "alpha the end.", resume=True) == (100, 1)
+    row["turns"][2]["kwargs"][2] = '{"keywords": ["beta"]}'
+    score, calls = await run(row, "beta the end.", resume=True)
+    assert calls == 0
+    assert score < 100
+    row["turns"][2]["prompt"] = "and mention beta"
+    assert await run(row, "beta the end.", resume=True) == (100, 1)
+    # Cutting a turn must also remove it from the recorded calls. Adding
+    # that turn back should use the two surviving replies only.
+    assert await run(_sample(n_turns=2), "", resume=True) == (100, 0)
+    score, calls = await run(row, "alpha the end.", resume=True)
+    assert calls == 1
+    assert score < 100

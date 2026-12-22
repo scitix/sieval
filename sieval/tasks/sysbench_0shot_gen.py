@@ -103,6 +103,7 @@ from sieval.community.sysbench import (
     session_prefixes,
 )
 from sieval.core.models import ChatModel, Model, ModelOutput
+from sieval.core.models.replay import ReplayMiss
 from sieval.core.tasks import (
     GRADER_OUTPUT_KEY,
     EvalMode,
@@ -276,6 +277,9 @@ class SysBenchZeroShotGenTask(
         dict[str, float | str | list[float] | dict[str, str]],
     ]
 ):
+    replay_infer = True
+    postprocess_from_inference = True
+
     @classmethod
     @override
     def model_requirements_for(
@@ -395,6 +399,9 @@ class SysBenchZeroShotGenTask(
                 # n=1 per turn: a second sample would fork the conversation, and every
                 # later turn would have to be answered once per branch.
                 outputs.append(await self.model.agenerate(messages, n=1))
+            except ReplayMiss:
+                # Preserve the verified prefix for execution. No turn failed.
+                raise
             except Exception as exc:
                 if not outputs:
                     # Nothing was answered, so there is nothing to salvage: fail the

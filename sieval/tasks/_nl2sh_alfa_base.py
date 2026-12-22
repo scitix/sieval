@@ -193,6 +193,10 @@ class NL2SHAlfaSharedZeroShotGenTask(
 ):
     """The shared protocol; leaves supply the prompt and the parsing decision."""
 
+    replay_infer = True
+    legacy_chat_prompt = True
+    postprocess_from_inference = True
+
     #: The system turn. Both readings put the instruction in a bare user turn.
     SYSTEM_PROMPT: ClassVar[str]
     #: Whether the reply passes through upstream's markdown-fence stripper.

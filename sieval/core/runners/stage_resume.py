@@ -274,7 +274,9 @@ def plan_resume(
 FEWSHOT_SPLIT_ARG = "fewshot_split"
 
 
-def task_preprocess_identity(task: "Task", code: StageCode) -> PreprocessIdentity:
+def task_preprocess_identity(
+    task: "Task", code: StageCode, weights: Mapping[str, str] | None = None
+) -> PreprocessIdentity:
     """:func:`~sieval.core.tasks.run_meta.preprocess_identity` for *task*.
 
     *code* is ``stage_code(...)["preprocess"]``. When that code reads a
@@ -296,7 +298,18 @@ def task_preprocess_identity(task: "Task", code: StageCode) -> PreprocessIdentit
         )
         if splits is None:
             raise ValueError("a dataset split the prompt reads cannot be digested")
-    return preprocess_identity(code, task.grader_args(), splits)
+    identity = preprocess_identity(code, task.grader_args(), splits)
+    if task.replay_infer_roles:
+        # The same input can now require a different helper model. Trigger
+        # request comparison even for a row with unchanged raw data.
+        helpers = {
+            k: v for k, v in task.judge_models().items() if k in task.replay_infer_roles
+        }
+        identity["infer_roles"] = digest(judge_identities(helpers, {}, weights=weights))
+        identity["digest"] = digest(
+            {k: v for k, v in identity.items() if k != "digest"}
+        )
+    return identity
 
 
 @dataclass(frozen=True)

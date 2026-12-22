@@ -85,9 +85,11 @@ AI-Generated Code - Claude Opus 5 (1M context) (Anthropic)
 """
 
 import csv
+import hashlib
 import json
 import os
-from functools import cache
+import sqlite3
+from functools import lru_cache
 from pathlib import Path
 from typing import override
 
@@ -114,6 +116,7 @@ from sieval.core.tasks.metrics import (
     SCORE_KEY_FIELD,
     health_metrics,
 )
+from sieval.core.tasks.run_meta import digest
 from sieval.core.utils.offload import run_cpu_bound
 from sieval.datasets import Spider2LiteDatasetSample
 from sieval.datasets.spider2_lite import ALL_ENGINES, backend_for
@@ -220,6 +223,10 @@ class Spider2LiteZeroShotGenTask(
         dict[str, float | str],
     ]
 ):
+    replay_infer = True
+    legacy_chat_prompt = True
+    postprocess_from_inference = True
+
     def __init__(
         self,
         dataset,
@@ -242,10 +249,78 @@ class Spider2LiteZeroShotGenTask(
             "db_schema_dir": db_schema_dir,
         }
 
+        self._schemas: dict[tuple[str, str], str] | None = None
+        self._inputs: dict[str, str] | None = None
+
+    @override
+    async def setup(self):
+        # Share the large rendered schemas across questions only within a run.
+        self._schemas = {}
+        self._inputs = None
+
+    @override
+    async def shutdown(self):
+        self._schemas = None
+        self._inputs = None
+
+    @override
+    def grader_args(self):
+        inputs = self._inputs
+        if inputs is None:
+            try:
+                inputs = self._external_inputs()
+            except (sqlite3.Error, csv.Error) as exc:
+                raise ValueError("Cannot identify Spider 2.0-lite inputs") from exc
+            if self._schemas is not None:
+                self._inputs = inputs
+        return {**super().grader_args(), **inputs}
+
+    def _external_inputs(self) -> dict[str, str]:
+        # Read only the databases and documents the selected rows render.
+        # A path alone cannot identify a DDL, a JSON fallback or a document.
+        dbs, docs, ids = set(), set(), set()
+        for row in self.dataset.test_set or ():
+            ids.add(row["instance_id"])
+            dbs.add((backend_for(row["instance_id"]), row["db"]))
+            if row["external_knowledge"]:
+                docs.add(row["external_knowledge"])
+        return {
+            "scoring_digest": self._scoring_digest(ids),
+            "schema_digest": digest(
+                [
+                    (engine, db, digest(self._schema_text(engine, db)))
+                    for engine, db in sorted(dbs)
+                ]
+            ),
+            "documents_digest": digest(
+                {doc: digest(self._external_knowledge(doc)) for doc in docs}
+            ),
+        }
+
+    def _scoring_digest(self, ids: set[str]) -> str:
+        # Do not import the cloud evaluator just to locate golds. Its inputs
+        # are an exact CSV or a collection of letter-suffixed alternatives.
+        gold = self._path("gold_dir")
+        config = self._path("eval_config_path")
+        rules = _eval_standard(config) if config else {}
+        files = {}
+        if gold:
+            for path in Path(gold).glob("*.csv"):
+                instance, _, suffix = path.stem.rpartition("_")
+                if path.stem in ids or (
+                    instance in ids and len(suffix) == 1 and "a" <= suffix <= "z"
+                ):
+                    with path.open("rb") as handle:
+                        files[path.name] = hashlib.file_digest(
+                            handle, "sha256"
+                        ).hexdigest()
+        return digest([files, {key: rules.get(key) for key in ids}])
+
+    def _path(self, attribute: str) -> str | None:
+        return self._overrides.get(attribute) or getattr(self.dataset, attribute, None)
+
     def _staged(self, attribute: str) -> str:
-        resolved = self._overrides.get(attribute) or getattr(
-            self.dataset, attribute, None
-        )
+        resolved = self._path(attribute)
         if not resolved or not os.path.exists(resolved):
             raise ValueError(
                 f"Spider 2.0-lite needs {attribute!r} but it did not resolve to "
@@ -264,11 +339,18 @@ class Spider2LiteZeroShotGenTask(
         cannot be introspected without credentials, so their schemas come from
         the DDL and table JSON upstream ships.
         """
+        key = (backend, db)
+        if self._schemas is not None and key in self._schemas:
+            return self._schemas[key]
         if backend == "sqlite":
-            return _sqlite_schema(
+            text = _sqlite_schema(
                 os.path.join(self._staged("localdb_dir"), f"{db}.sqlite")
             )
-        return _resource_schema(self._staged("db_schema_dir"), backend, db)
+        else:
+            text = _resource_schema(self._staged("db_schema_dir"), backend, db)
+        if self._schemas is not None:
+            self._schemas[key] = text
+        return text
 
     def _external_knowledge(self, filename: str | None) -> str:
         if not filename:
@@ -551,11 +633,15 @@ def _grade_sync(
     return bool(score), None
 
 
-@cache
 def _eval_standard(path: str) -> dict:
-    """Upstream's per-instance comparison rules, parsed once per process."""
+    return _parse_standard(Path(path).read_text(encoding="utf-8"))
+
+
+@lru_cache(maxsize=1)
+def _parse_standard(content: str) -> dict:
+    """Cache the parsed comparison rules by content across local runs."""
     rules = {}
-    for line in Path(path).read_text(encoding="utf-8").splitlines():
+    for line in content.splitlines():
         if not line.strip():
             continue
         item = json.loads(line)
@@ -587,13 +673,8 @@ def _fit(blocks: list[str], budget: int) -> str:
     return "\n\n".join(kept)
 
 
-@cache
 def _sqlite_schema(db_path: str, budget: int = MAX_SCHEMA_CHARS) -> str:
-    """CREATE TABLE statements for every user table in *db_path*.
-
-    Cached: the 135 local questions cover far fewer databases, so a run
-    re-introspects the same file many times over otherwise.
-    """
+    """CREATE TABLE statements for every user table in *db_path*."""
     conn = open_readonly(db_path)
     try:
         rows = conn.execute(
@@ -605,7 +686,6 @@ def _sqlite_schema(db_path: str, budget: int = MAX_SCHEMA_CHARS) -> str:
     return _fit([row[0].strip() for row in rows if row[0]], budget)
 
 
-@cache
 def _resource_schema(
     schema_root: str, backend: str, db: str, budget: int = MAX_SCHEMA_CHARS
 ) -> str:
@@ -619,8 +699,6 @@ def _resource_schema(
     cloud databases ship a ``DDL.csv`` — kept so a database arriving without one
     degrades to a worse prompt rather than a failed sample. Untested against
     real data; no verdict has depended on it.
-
-    Cached: 412 questions share 128 databases, the largest a 26 MB tree.
     """
     root = Path(schema_root, backend, db)
     if not root.is_dir():

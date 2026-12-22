@@ -18,7 +18,7 @@ from sieval.core.datasets import (
     repeat_group_of,
     repeat_index_of,
 )
-from sieval.core.models import EvalSubject, Model
+from sieval.core.models import EvalSubject, Model, ModelOutput
 from sieval.core.models.budget import OutputBudget, TokenBudgetPolicy
 from sieval.core.models.requirements import (
     RequirementContext,
@@ -27,7 +27,7 @@ from sieval.core.models.requirements import (
 )
 from sieval.core.types import JSONValue
 
-from .context import TaskContext
+from .context import TaskContext, TaskStageOutput
 from .metrics import ProblemGrouping
 
 
@@ -171,11 +171,13 @@ class Task[
     python_requires: ClassVar[Mapping[str, str]] = MappingProxyType({})
 
     #: Opt in only for deterministic, offline preprocess and infer. All external
-    #: work must be direct agenerate / alogprobs calls to the candidate model.
+    #: work must go through agenerate / alogprobs on the candidate or a declared role.
     #: Resume planning may execute both methods with model sends disabled.
     replay_infer: ClassVar[bool] = False
-    #: Historical runs of this task made exactly one chat call and passed
-    #: pre["prompt"] verbatim. A legacy trace may omit the messages themselves.
+    #: Additional judge roles used during inference, in request order.
+    replay_infer_roles: ClassVar[tuple[str, ...]] = ()
+    #: Historical runs made exactly one chat call and passed
+    #: pre["prompt"] or the message list itself verbatim.
     legacy_chat_prompt: ClassVar[bool] = False
     #: Postprocess depends only on inference output and tracked settings.
     #: No raw sample, prompt, reference, or other context is read.
@@ -543,6 +545,19 @@ class Task[
             if _json_encodable(value):
                 args[name] = cast(JSONValue, value)
         return args
+
+    def inference_outputs(self, result: TInferred) -> list[ModelOutput]:
+        """Return the unmodified responses in call order, or [] without evidence.
+
+        Tasks storing a compact representation may restore it here. Both live
+        and restored responses must match digests taken at the model boundary.
+        """
+        value = result.responses if isinstance(result, TaskStageOutput) else result
+        if isinstance(value, ModelOutput):
+            return [value]
+        if isinstance(value, list) and all(isinstance(v, ModelOutput) for v in value):
+            return cast(list[ModelOutput], value)
+        return []
 
     def judge_models(self) -> Mapping[str, Model]:
         """The models this task calls while grading, by role, for ``meta.json``.

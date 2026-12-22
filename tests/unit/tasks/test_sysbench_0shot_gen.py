@@ -13,6 +13,7 @@ from sieval.community.sysbench import (
     build_judge_prompt,
     parse_verdict,
 )
+from sieval.core.runners import TaskRunner
 from sieval.core.tasks import (
     GRADER_OUTPUT_KEY,
     TaskContext,
@@ -25,6 +26,7 @@ from sieval.core.tasks.metrics import (
     interval_declaration_problems,
 )
 from sieval.tasks.sysbench_0shot_gen import SysBenchZeroShotGenTask
+from tests.conftest import MockCountingChatModel, MockDataset, make_config
 
 
 def _task(history: str = "model") -> SysBenchZeroShotGenTask:
@@ -1005,3 +1007,37 @@ def test_the_judge_prompt_carries_the_system_prompt_criteria_and_both_turns():
     assert "1. 必须用中文 | 格式约束" in prompt
     # One history round only -- the turn under judgement is not also a round.
     assert "<round-2>" not in prompt
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("history", ["model", "ground_truth"])
+async def test_resume_tracks_the_history_actually_sent(tmp_path, history):
+    row = _sample()
+    turns = json.loads(row["turns_json"])
+
+    async def run(**options):
+        row["turns_json"] = json.dumps(turns, ensure_ascii=False)
+        model = MockCountingChatModel(default_answer="reply")
+        grader = MockCountingChatModel(default_answer=_reply({1: "是", 2: "是"}))
+        task = SysBenchZeroShotGenTask(
+            MockDataset([row]), model, grader=grader, history=history
+        )
+        report = await TaskRunner(task, make_config(tmp_path, **options)).arun()
+        assert report["fails"] == 0
+        assert report["score"] == 100
+        return model.call_count, grader.call_count
+
+    assert await run() == (3, 3)
+    turns[2]["criteria"]["1"]["criteria_content"] = "new rubric"
+    assert await run(resume=True) == (0, 1)
+    turns[2]["assistant"] = "unused reference"
+    assert await run(resume=True) == (0, 0)
+    turns[0]["assistant"] = "new history"
+    expected = (2, 2) if history == "ground_truth" else (0, 0)
+    assert await run(resume=True) == expected
+    turns[2]["user"] = "new last question"
+    assert await run(resume=True) == (1, 1)
+
+    row["n_turns"] = 2
+    turns.pop()
+    assert await run(resume=True) == (0, 0)

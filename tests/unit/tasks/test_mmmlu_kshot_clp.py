@@ -352,3 +352,25 @@ async def test_test_split_fewshot_requires_held_out_examples_per_locale_subject(
 def test_rejects_invalid_construction_args(kwargs, match):
     with pytest.raises(ValueError, match=match):
         _task([_sample(0), _sample(1), _sample(2)], **kwargs)
+
+
+@pytest.mark.anyio
+async def test_demo_change_rechecks_request_after_setup(tmp_path, monkeypatch):
+    from sieval.core.runners import TaskRunner
+    from tests.conftest import make_config
+
+    calls = []
+    original = _TopLogprobGenModel._stub_arun
+
+    async def send(model, req):
+        calls.append(req)
+        return await original(model, req)
+
+    monkeypatch.setattr(_TopLogprobGenModel, "_stub_arun", send)
+    for i, (demo, gold) in enumerate([("A", "C"), ("A", "B"), ("D", "B")]):
+        task = _task([_sample(0, answer=demo), _sample(1, answer=gold)], n_shot=1)
+        runner = TaskRunner(task, make_config(tmp_path, resume=bool(i)))
+        report = await runner.arun()
+        assert report["fails"] == 0
+        assert report["score"] == (100.0 if i == 0 else 0.0)
+        assert len(calls) == (1 if i < 2 else 2)

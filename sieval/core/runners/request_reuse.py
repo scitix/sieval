@@ -28,19 +28,32 @@ from sieval.core.tasks.task import Task
 from sieval.core.utils.meta import build_stage_meta
 
 
-def candidate_roles(model: Model, ctx: TaskContext) -> dict[int, str]:
+def candidate_roles(
+    model: Model, ctx: TaskContext, helpers: dict[int, str]
+) -> dict[int, str]:
     """Equal prompts at distinct sample, repeat and turn positions are independent."""
     return {
-        id(model): digest(["candidate", ctx.sample_id, ctx.repeat_index, ctx.iteration])
+        **{
+            key: digest(
+                ["helper", role, ctx.sample_id, ctx.repeat_index, ctx.iteration]
+            )
+            for key, role in helpers.items()
+        },
+        id(model): digest(
+            ["candidate", ctx.sample_id, ctx.repeat_index, ctx.iteration]
+        ),
     }
 
 
-def responses(value: Any) -> list[ModelOutput]:
-    if isinstance(value, ModelOutput):
-        return [value]
-    if isinstance(value, list) and all(isinstance(v, ModelOutput) for v in value):
-        return value
-    return []
+def responses(task: Task, value: Any) -> list[ModelOutput]:
+    """Incomplete or legacy task values cannot supply replay evidence."""
+    if value is None:
+        return []
+    try:
+        outputs = task.inference_outputs(value)
+    except (AttributeError, KeyError, IndexError, TypeError, ValueError):
+        return []
+    return outputs if all(isinstance(v, ModelOutput) for v in outputs) else []
 
 
 def recorded_calls(
@@ -128,10 +141,10 @@ def legacy_request(old: TaskContext, model: Model) -> dict[str, object] | None:
         return None
     out = old.infer_result
     pre = old.preprocess_result
-    if not isinstance(out, ModelOutput) or not isinstance(pre, dict):
+    if not isinstance(out, ModelOutput):
         return None
     params = out.request_params
-    messages = pre.get("prompt")
+    messages = pre.get("prompt") if isinstance(pre, dict) else pre
     if (
         not params
         or params != calls[0].get("request_params")
@@ -156,16 +169,22 @@ async def refresh(
     stamp: dict[str, str | None],
     prefixes: dict[str | int, CallTrace],
     allow_legacy: bool,
+    helpers: dict[int, str],
 ) -> TaskContext | None:
     """Rebuild reference and inputs, retaining only proven model responses."""
-    previous = recorded_calls(old, TaskStage.INFERRED, responses(old.infer_result))
+    previous = recorded_calls(
+        old, TaskStage.INFERRED, responses(task, old.infer_result)
+    )
     legacy = legacy_request(old, model) if not previous and allow_legacy else None
     if legacy is not None and isinstance(old.infer_result, ModelOutput):
         previous = [("", old.infer_result)]
     if not previous or old.iteration or old.repeat_index != fresh.repeat_index:
         return None
     trace = CallTrace(
-        candidate_roles(model, fresh), previous, offline=True, legacy_chat=legacy
+        candidate_roles(model, fresh, helpers),
+        previous,
+        offline=True,
+        legacy_chat=legacy,
     )
     try:
         probe = CallTrace({}, offline=True)
@@ -179,7 +198,7 @@ async def refresh(
         with trace_calls(trace), overflow_scope(OverflowScope(model, sizing=sizing)):
             result = await task.infer(pre, current)
     except ReplayMiss:
-        if trace.reused and trace.reused < len(previous):
+        if trace.reused:
             prefix = previous[: trace.reused]
             if all(
                 response_fingerprint(out) == trace.outputs[i]
@@ -190,11 +209,25 @@ async def refresh(
     except Exception:
         # Execution owns normal errors, retry classification and diagnostics.
         return None
-    stamps = trace.stamps(list(responses(result)))
-    if trace.reused != len(previous) or not stamps:
+    stamps = trace.stamps(list(responses(task, result)))
+    if not stamps:
         return None
+    # Keep the original call provenance. Rebuild derived values from the
+    # current inputs even when the underlying request stayed identical.
+    if isinstance(result, TaskStageOutput) and isinstance(
+        old.infer_result, TaskStageOutput
+    ):
+        result = replace(result, meta=old.infer_result.meta)
     stages = {**old.stage_meta, TaskStage.PREPROCESSED.value: [meta]}
-    if legacy is not None:
+    if trace.reused < len(previous):
+        # A shortened dialogue consumed a verified prefix. Never carry the
+        # discarded tail's call metadata into the next resume.
+        shortened = build_stage_meta(*responses(task, result))
+        shortened["identity"] = stamps
+        stages[TaskStage.INFERRED.value] = [shortened]
+        if isinstance(result, TaskStageOutput):
+            result = replace(result, meta=shortened)
+    elif legacy is not None:
         inferred = dict(stages[TaskStage.INFERRED.value][0])
         inferred["identity"] = stamps
         stages[TaskStage.INFERRED.value] = [inferred]

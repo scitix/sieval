@@ -232,6 +232,9 @@ class AGIEvalZeroShotGenTask(
 ):
     """AGIEval zero-shot: answer, extract, score — routed per subset."""
 
+    replay_infer = True
+    replay_infer_roles = ("extractor",)
+
     @classmethod
     @override
     def model_requirements_for(

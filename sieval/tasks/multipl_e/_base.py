@@ -755,6 +755,8 @@ class MultiPLECompletionTask[TSample](MultiPLETask[TSample]):
     per-sample stop tokens and ``n``.
     """
 
+    replay_infer = True
+
     @override
     async def preprocess(self, raw, ctx):
         return build_prompt_record(
@@ -818,6 +820,9 @@ class MultiPLEChatTask[TSample](MultiPLETask[TSample]):
     consecutive ``user`` messages, and ``normalize_chat_input`` does not merge
     them.
     """
+
+    replay_infer = True
+    legacy_chat_prompt = True
 
     @override
     async def preprocess(self, raw, ctx):

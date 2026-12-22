@@ -90,6 +90,7 @@ from loguru import logger
 from openai.types.chat import ChatCompletionMessageParam
 
 from sieval.core.models import ModelOutput
+from sieval.core.models.replay import ReplayMiss
 from sieval.core.tasks import (
     EvalMode,
     JudgementRecord,
@@ -260,6 +261,9 @@ class MultiIFZeroShotGenTask(
         dict[str, float | str],
     ]
 ):
+    replay_infer = True
+    postprocess_from_inference = True
+
     def _instruction_dict(self) -> dict[str, type] | None:
         """Registry the checkers are looked up in; ``None`` is the vendored one.
 
@@ -319,6 +323,9 @@ class MultiIFZeroShotGenTask(
                 # n=1 per turn: a second sample would fork the conversation, and
                 # every later turn would have to be answered once per branch.
                 outputs.append(await self.model.agenerate(messages, n=1))
+            except ReplayMiss:
+                # Preserve the verified prefix for execution. No turn failed.
+                raise
             except Exception as exc:
                 if not outputs:
                     # Nothing was answered, so there is nothing to salvage: fail

@@ -419,8 +419,8 @@ stage that changed:
 | `feedback` (scoring: judges, their prompts and sampling, services) | `feedback` and `report` rerun on the recorded `postprocess` |
 | `report` (metric aggregation) | `report.json` is recomputed from the recorded samples: no engine starts, no judge is called |
 
-For example, correct a reference answer and run with `--resume`. A task that
-supports offline replay renders the new input and compares the prepared request,
+For example, correct a reference answer and run with `--resume`. Each built-in task
+renders the new input and compares the prepared request,
 including messages, sampling options and the effective output budget. If it
 matches, the task keeps the response, grades against the new reference and
 updates the report. Extraction runs again unless the task declares it depends
@@ -437,9 +437,20 @@ Feedback can reuse a judge's recorded text output when the judge role, model
 settings and actual request still match. The judge may still need to start.
 
 Task authors can set `replay_infer = True` only for deterministic, offline
-`preprocess` and `infer` methods whose only external work is direct candidate
-`agenerate` or `alogprobs` calls. Return the original model output or an ordered
-list of outputs. Planning can run those methods with model sends disabled.
+`preprocess` and `infer` methods. Planning runs both with model sends disabled.
+Track external prompt inputs such as demonstration files in `grader_args()`.
+Call the candidate directly through `agenerate` or `alogprobs`. Declare any
+additional inference model in `judge_models()` and name its role in
+`replay_infer_roles`. For example, changing the AGIEval extractor can reuse
+the candidate reply and run just the extraction call.
+
+Return the original model output or an ordered list of outputs. For a derived
+value, include the original outputs in `TaskStageOutput.responses` or restore
+them losslessly in `inference_outputs(result)`. A score alone cannot verify
+a response. Propagate `ReplayMiss` from `sieval.core.models.replay` so a change
+to a later turn keeps verified earlier calls. In SysBench with
+`history: ground_truth`, a revised reference affects later requests.
+
 Set `postprocess_from_inference = True` only when extraction never reads the
 sample, reference or prompt. Reconfirm these declarations when overriding the
 methods. Tasks with external side effects should leave replay off.
@@ -447,7 +458,7 @@ methods. Tasks with external side effects should leave replay off.
 Missing request evidence, remote media or an incomplete response requires
 fresh inference after an input change. For audited single-call tasks declaring
 `legacy_chat_prompt`, a 0.21.1 OpenAI chat record can supply the original
-messages from `pre["prompt"]` and the remaining request fields from the
+messages from `pre["prompt"]` or a bare message list and other fields from the
 recorded call and response.
 
 How the model is served is not part of `inference`, so it never refuses a
