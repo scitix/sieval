@@ -12,8 +12,8 @@ UNCONDITIONALLY-NORMALIZED sequence log-likelihood (Brown et al. 2020):
               - logP(option_i | "Answer:")
 
 ``argmax`` over options; ``acc``/``score`` is exact-match vs the gold index.
-This is the ``ppl`` protocol (one inference per candidate, full answer text) —
-distinct from the single-letter ``clp`` method (CMMLU/MMLU-Base). Because the
+This ``ppl`` task makes two logprob calls per option, one conditional and one
+unconditional, each scoring the full answer text. Because the
 per-option context is identical within a sample, its log-prob cancels in the
 argmax, so summing the echoed INPUT tokens (excluding the trailing generated
 token — see ``echoed_logprob``) is exact for EM.
@@ -85,9 +85,9 @@ N_SHOT = 25
             "full TEXT is scored as the "
             "continuation of 'Question: {q}\\nAnswer:' and normalized "
             "UNCONDITIONALLY (Brown et al. 2020) as logP(opt|context) - "
-            "logP(opt|'Answer:'), argmax = prediction. This is the ppl "
-            "protocol (one inference per option; full answer text), not the "
-            "single-letter clp method. Requires complete input scores. "
+            "logP(opt|'Answer:'), argmax = prediction. This ppl task "
+            "makes two logprob calls per option, one conditional and one "
+            "unconditional. Both require complete input scores. "
             "Comparison target — the "
             "SEPARATION regime (arXiv 2412.17758), Qwen2.5-report style. The "
             "98.4 options/letter figure is the clp sibling, not this task."

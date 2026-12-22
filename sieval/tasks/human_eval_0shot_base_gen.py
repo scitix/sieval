@@ -73,9 +73,10 @@ STOP_SEQUENCES = ("\nclass", "\ndef", "\n#", "\nif", "\nprint")
         ),
         notes=(
             "Aligned with lm-evaluation-harness humaneval.yaml prompt, stop "
-            "sequences, max_gen_toks, zero-shot setting, repeats=1, and raw "
-            "completion filtering; code execution is handled by the SiEval "
-            "code-eval API. No single canonical Qwen2.5-72B-Base target "
+            "sequences, zero-shot setting, repeats=1, and raw completion "
+            "filtering. Set max_tokens=1024 on the model to match max_gen_toks. "
+            "The SiEval code-eval API executes the code. "
+            "No single canonical Qwen2.5-72B-Base target "
             "exists: DeepSeek-V3 Table 3 reports 53.0 and the Qwen2.5 "
             "technical report self-reports 59.1 (no published eval config). "
             "This task reproduces lm-eval-harness, so its score is expected "

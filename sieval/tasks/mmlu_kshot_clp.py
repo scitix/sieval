@@ -30,10 +30,10 @@ Deviations from the reference:
 - No client-side 2048-token truncation (the reference drops shots when the
   tokenized prompt overflows); there is no tokenizer at this layer.
 - ``score`` is the micro-average over the finalized set (denominator
-  ``len(finals)``), matching the reference ``weighted_acc`` and the CLP siblings
-  ``cmmlu_kshot_clp`` / ``mmmlu_kshot_clp``: infra failures are reported
-  separately (``fails``) rather than scored wrong. Per-category accuracies are
-  reported alongside.
+  ``len(finals)``), matching the reference ``weighted_acc`` and ``mmmlu_kshot_clp``.
+  The report lists per-category accuracies and counts infrastructure
+  failures separately in ``fails``. The ``cmmlu_kshot_clp`` task also excludes
+  these failures but averages subject accuracies.
 
 AI-Generated Code - Claude Opus 4.8 (Anthropic)
 """
@@ -114,7 +114,7 @@ def _format_example(sample: MMLUDatasetSample, *, include_answer: bool) -> str:
             "otherwise (default logprobs=100). Micro-average score over the "
             "finalized set (infra failures reported separately, not scored "
             "wrong) + per-category via subject2category, matching evaluate_flan "
-            "weighted_acc and the CLP siblings cmmlu/mmmlu. No client-side "
+            "weighted_acc and mmmlu_kshot_clp. No client-side "
             "2048-token truncation. Validated: Qwen2.5-72B base, 5-shot, "
             "14042/14042, score 86.11 (target 85.0), 0 fails, deterministic "
             "across two runs."
