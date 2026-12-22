@@ -7,6 +7,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.23.0] - 2026-12-22
+
+### Added
+
+- All 84 built-in tasks now support request replay with `--resume`. The
+  remaining 25 include Multi-IF, SysBench, SciCode and Spider. Correcting
+  a grading reference reuses the response when the model request is unchanged.
+  If a reference feeds later turns, replay keeps the matching prefix. (#348)
+- Tasks can retain original responses alongside derived results or restore
+  them from a lossless representation. AGIEval can reuse the candidate reply
+  when only the extractor changes. (#348)
+
+### Fixed
+
+- Replay checks the extractor's full model name, protocol and weights in
+  both planning and execution. Changes to demonstrations and database
+  examples trigger a new request when they alter the prompt. (#348)
+- Audited chat tasks can recover a matching request from a bare message
+  list in a 0.21.1 record. Missing evidence still requires fresh inference
+  after an input change. Result schema 2 remains compatible. (#348)
+
+### Docs
+
+- Correct the ARC call counts, HLE model requirements and MMLU aggregation
+  notes. Clarify the model settings for HumanEval and MBPP base tasks. (#349)
+
 ## [0.22.0] - 2026-12-22
 
 ### Added
@@ -979,6 +1005,7 @@ Mainstream benchmarks registered in `sieval/meta/index.json`:
 - Project-wide preflight (`scripts/check_preflight.py`): links, deps, tasks, datasets, imports, examples, meta-index sync, version.
 - Tooling: `ruff`, `ty`, `mypy strict`, `pytest`.
 
+[0.23.0]: https://github.com/scitix/sieval/compare/v0.22.0...v0.23.0
 [0.22.0]: https://github.com/scitix/sieval/compare/v0.21.1...v0.22.0
 [0.21.1]: https://github.com/scitix/sieval/compare/v0.21.0...v0.21.1
 [0.21.0]: https://github.com/scitix/sieval/compare/v0.20.0...v0.21.0
