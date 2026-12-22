@@ -1519,7 +1519,18 @@ SHARED_ENTRY_METHODS: tuple[str, ...] = (
 )
 
 #: Builtins that run, or look up, code no name in the source shows.
-_DYNAMIC_NAMES = frozenset({"eval", "exec", "globals", "locals", "vars", "__import__"})
+_DYNAMIC_NAMES = frozenset(
+    {
+        "eval",
+        "exec",
+        "globals",
+        "locals",
+        "vars",
+        "__import__",
+        "attrgetter",
+        "methodcaller",
+    }
+)
 
 #: Attributes that load or look up code no name in the source shows.
 _DYNAMIC_ATTRS = frozenset(
@@ -1531,6 +1542,8 @@ _DYNAMIC_ATTRS = frozenset(
         "run_module",
         "__dict__",
         "__getattribute__",
+        "attrgetter",
+        "methodcaller",
     }
 )
 
@@ -1578,6 +1591,8 @@ def _loaded_unfollowed(task_cls: type) -> set[str] | None:
             continue
         seen.add(name)
         refs = _Refs(methods.get(name, ()))
+        if refs.dynamic or refs.computed or "grader_args" in refs.loaded:
+            return None
         loaded |= refs.loaded
         pending.extend(a for a in refs.attrs if a in methods)
     return loaded
@@ -2044,6 +2059,7 @@ class _StageWalk:
         self.file_modules: set[str] = set()
         #: Attributes a whole module reads anywhere: any of its code may run.
         self.whole_loaded: set[str] = set()
+        self.unknown_arguments = False
         self._pending: list[tuple[str, str]] = []
         self._pending_shells: list[str] = []
         self._pending_whole: list[str] = []
@@ -2195,6 +2211,8 @@ class _StageWalk:
         if refs.files:
             self.file_modules.add(name)
         self.whole_loaded |= refs.loaded
+        if refs.dynamic or refs.computed:
+            self.unknown_arguments = True
         loads = sorted({d for d in refs.dynamic if d in _LOADERS})
         if loads and name.partition(".")[0] != "sieval":
             # It may load any file of its package, which no import shows and
@@ -2216,6 +2234,12 @@ class _StageWalk:
                     self.reach_module(module, attr)
             else:
                 self.reach_module(module, None)
+
+    def reads_all_args(self) -> bool:
+        """The public argument mapping can expose any constructor setting."""
+        return (
+            self.unknown_arguments or "grader_args" in self.loaded | self.whole_loaded
+        )
 
     def reads(self, attrs: Iterable[str], strings: Iterable[str] = ()) -> bool:
         """Whether this stage's code reads one of *attrs*, a string of
@@ -2349,7 +2373,7 @@ def stage_code(
                 }
                 if stage == "preprocess":
                     _preprocess_entry(entry, walk, walker, arg_names)
-                elif stage in walker.methods and direct:
+                elif stage in walker.methods and direct and not walk.reads_all_args():
                     entry["unread_args"] = [
                         arg
                         for arg in arg_names
@@ -2379,11 +2403,15 @@ def _preprocess_entry(
     entry: StageCode, walk: _StageWalk, walker: _StageWalker, args: list[str]
 ) -> None:
     """Add what :func:`stage_code` records for ``preprocess`` alone to *entry*."""
-    if _overrides_grader_args(walker.task_cls):
+    if _overrides_grader_args(walker.task_cls) or walk.reads_all_args():
         entry["args"] = list(args)
         entry["splits"] = bool((walk.loaded | walk.whole_loaded) & _SPLIT_READS)
     elif "preprocess" in walker.methods:
-        entry["args"] = [a for a in args if walk.reads((a, f"_{a}"))]
+        entry["args"] = [
+            a
+            for a in args
+            if walk.reads((a, f"_{a}")) or {a, f"_{a}"} & walk.whole_loaded
+        ]
         entry["splits"] = bool((walk.loaded | walk.whole_loaded) & _SPLIT_READS)
     else:
         loaded = _loaded_unfollowed(walker.task_cls)

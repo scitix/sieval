@@ -428,7 +428,8 @@ only on the response and tracked settings. A reference included in a prompt
 can change the request and trigger inference.
 
 Replay stays within the recorded sample, repeat, turn and call position.
-Each request digest lives in the stage's `identity.request.<index>`. A changed
+Stage metadata pairs each `identity.request.<index>` with a
+matching `identity.response.<index>` digest. A changed
 request ends reuse of that sequence. Later iterations restart from the first
 turn and can replay a matching prefix as feedback is recomputed. Planning
 reserves inference when the remaining turns cannot be checked offline.

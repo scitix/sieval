@@ -266,6 +266,38 @@ class TestStageCode:
 
 
 class TestGradingIdentities:
+    @pytest.mark.parametrize(
+        "lookup", ['self.grader_args()["limit"]', 'attrgetter("_limit")(self)']
+    )
+    def test_indirect_parameter_reads_keep_the_argument(self, plugin, lookup):
+        pkg, load = plugin
+        _edit(
+            pkg,
+            "task.py",
+            "import importlib",
+            "import importlib\nfrom operator import attrgetter",
+        )
+        _edit(pkg, "task.py", "grader=None):", "grader=None, limit=5):")
+        _edit(
+            pkg,
+            "task.py",
+            "self._grader = grader",
+            "self._grader = grader\n        self._limit = limit",
+        )
+        _edit(
+            pkg,
+            "task.py",
+            "grade(normalize(post), LIMIT)",
+            f"grade(normalize(post), {lookup})",
+        )
+        _edit(pkg, "task.py", "return pre", f"return pre[:{lookup}]")
+        task_cls = load()
+        args = {"limit": 3}
+        code = stage_code(task_cls, args=args)
+        ids = grading_identities(code, [], [], args, grader_task(task_cls))
+        assert ids["feedback"]["args"] == args
+        assert code["preprocess"]["args"] == ["limit"]
+
     @pytest.mark.parametrize("opaque", [False, True])
     def test_only_a_stage_that_reads_the_argument_counts_it(self, plugin, opaque):
         pkg, load = plugin
