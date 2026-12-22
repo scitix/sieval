@@ -1883,6 +1883,47 @@ class _StageWalker:
             )
         self.methods.setdefault(attr, []).append((module, unit))
 
+    def direct_args(self) -> set[str]:
+        """Constructor arguments only stored under their expected attribute.
+
+        A derived or forwarded argument may affect another attribute the walk
+        cannot link back to its source. Keep those arguments in every stage.
+        """
+        if _overrides_grader_args(self.task_cls):
+            return set()
+        stored: set[str] = set()
+        other: set[str] = set()
+        for name, unit in self.methods.get("__init__", ()):
+            module = self.module(name)
+            if module is None:
+                return set()
+            for stmt in module.units[unit].body:
+                if (
+                    isinstance(stmt, ast.Assign)
+                    and len(stmt.targets) == 1
+                    and isinstance(target := stmt.targets[0], ast.Attribute)
+                    and isinstance(target.value, ast.Name)
+                    and target.value.id == "self"
+                    and isinstance(stmt.value, ast.Name)
+                    and target.attr in (stmt.value.id, "_" + stmt.value.id)
+                ):
+                    stored.add(stmt.value.id)
+                    continue
+                # Pure argument validation leaves no state on the success path.
+                if (
+                    isinstance(stmt, ast.If)
+                    and not stmt.orelse
+                    and len(stmt.body) == 1
+                    and isinstance(stmt.body[0], ast.Raise)
+                    and not any(
+                        isinstance(n, (ast.Call, ast.NamedExpr))
+                        for n in ast.walk(stmt.test)
+                    )
+                ):
+                    continue
+                other.update(n.id for n in ast.walk(stmt) if isinstance(n, ast.Name))
+        return stored - other
+
     def unreached(self) -> dict[str, dict[str, str]]:
         """Files of each package outside ``sieval`` that no stage reaches.
 
@@ -2231,6 +2272,7 @@ class StageCode(TypedDict):
     services: bool
     fallback: NotRequired[str]
     args: NotRequired[list[str]]
+    unread_args: NotRequired[list[str]]
     splits: NotRequired[bool]
     files: NotRequired[list[str]]
 
@@ -2267,7 +2309,9 @@ def stage_code(
     ``args`` names the *args* ``preprocess`` or ``infer`` reads as ``self.<name>``,
     ``self._<name>`` or an attribute stored from one; all of them under a
     fallback, or when the task overrides ``grader_args``, which may return an
-    argument kept under another name. ``splits`` is whether it reads a split
+    argument kept under another name. For a grading stage, ``unread_args``
+    lists only arguments proved independent of that stage. Unknown arguments
+    remain included. ``splits`` is whether it reads a split
     beyond the sample (:data:`_SPLIT_READS`).
     """
     arg_names = sorted(set(args))
@@ -2283,6 +2327,7 @@ def stage_code(
         walker, reason = None, str(exc)
     own_judges = walker is not None and "judge_models" in walker.methods
     unreached = walker.unreached() if walker is not None else {}
+    direct = walker.direct_args() if walker is not None and arg_names else set()
     whole: dict[str, str] | None = None
     grading_reason = reason
     for stage in ("preprocess", *GRADING_STAGES):
@@ -2304,6 +2349,14 @@ def stage_code(
                 }
                 if stage == "preprocess":
                     _preprocess_entry(entry, walk, walker, arg_names)
+                elif stage in walker.methods and direct:
+                    entry["unread_args"] = [
+                        arg
+                        for arg in arg_names
+                        if arg in direct
+                        and not walk.reads((arg, f"_{arg}"))
+                        and not {arg, f"_{arg}"} & walk.whole_loaded
+                    ]
                 out[stage] = entry
                 continue
         if stage != "preprocess":
@@ -2665,18 +2718,19 @@ def grading_identities(
     """Build the ``postprocess``, ``feedback`` and ``report`` identities.
 
     Each holds its stage's code (*code*, from :func:`stage_code`), the task
-    class and :meth:`~sieval.core.tasks.task.Task.grader_args`. ``feedback``
-    holds every judge and service; another stage holds those its code reads
-    (agieval's extractor, were it called in ``postprocess``).
+    class and the :meth:`~sieval.core.tasks.task.Task.grader_args` it may read.
+    Feedback includes every judge and service. The other stages include only
+    the roles they read, such as an extractor called from postprocess.
     """
     out: dict[str, GradingIdentity] = {}
     for stage in GRADING_STAGES:
         stage_code_ = code[stage]
+        unread = set(stage_code_.get("unread_args", ()))
         identity: GradingIdentity = {
             "digest": "",
             "task": task,
             "modules": dict(stage_code_["modules"]),
-            "args": dict(args),
+            "args": {key: value for key, value in args.items() if key not in unread},
         }
         feedback = stage == "feedback"
         read = set(stage_code_["judges"])
