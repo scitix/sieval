@@ -7,17 +7,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.22.0] - 2026-12-22
+
 ### Added
 
 - Resume can reuse matching model requests after a reference or prompt edit
   on supported tasks. It refreshes the affected records and can reuse a
   matching judge response or a matching prefix of a multi-turn exchange.
-  A change confined to aggregation can now recompute just the report.
+  A change confined to aggregation can now recompute just the report. (#345)
+- Another 30 built-in tasks support request replay, including ARC, GPQA,
+  RULER and WikiSQL. (#346)
 
 ### Fixed
 
 - Resume checks task-level request overrides and revalidates changes to the
   code in `infer`. Incompatible inference settings require a fresh run.
+  If a response cannot be verified, resume requests a new one. (#345)
+- RULER sends the prompt messages to chat models. GPQA rechecks the
+  shuffled choices when the seed changes. (#346)
+
+### Compatibility
+
+- Result schema 2 is unchanged. Supported tasks can replay verifiable
+  chat responses from 0.21.1. Other older results may require inference
+  once to record the request and response. (#345)
 
 ## [0.21.1] - 2026-12-14
 
@@ -966,6 +979,7 @@ Mainstream benchmarks registered in `sieval/meta/index.json`:
 - Project-wide preflight (`scripts/check_preflight.py`): links, deps, tasks, datasets, imports, examples, meta-index sync, version.
 - Tooling: `ruff`, `ty`, `mypy strict`, `pytest`.
 
+[0.22.0]: https://github.com/scitix/sieval/compare/v0.21.1...v0.22.0
 [0.21.1]: https://github.com/scitix/sieval/compare/v0.21.0...v0.21.1
 [0.21.0]: https://github.com/scitix/sieval/compare/v0.20.0...v0.21.0
 [0.20.0]: https://github.com/scitix/sieval/compare/v0.19.1...v0.20.0
