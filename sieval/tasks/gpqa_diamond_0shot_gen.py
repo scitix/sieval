@@ -80,7 +80,8 @@ class GPQADiamondZeroShotGenTask(
         # Pre-compute all permutations with a single sequential RNG,
         # replicating the exact sequence from simple-evals' Random(seed).
         n = len(expanded.test_set)
-        rng = random.Random(seed)
+        self._seed = seed
+        rng = random.Random(self._seed)
         self._permutations = [rng.sample(range(4), 4) for _ in range(n)]
 
     @override
