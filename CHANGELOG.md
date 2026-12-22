@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- Resume can reuse matching model requests after a reference or prompt edit
+  on supported tasks. It refreshes the affected records and can reuse a
+  matching judge response or a matching prefix of a multi-turn exchange.
+  A change confined to aggregation can now recompute just the report.
+
+### Fixed
+
+- Resume checks task-level request overrides and revalidates changes to the
+  code in `infer`. Incompatible inference settings require a fresh run.
+
 ## [0.21.1] - 2026-12-14
 
 ### Fixed

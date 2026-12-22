@@ -1108,6 +1108,72 @@ async def _plugin_run(tmp_path, cls, **cfg):
 
 class TestPerStageRollback:
     @pytest.mark.anyio
+    @pytest.mark.parametrize("change_call", [True, False])
+    async def test_recheck_rendered_request(self, tmp_path, plugin, change_call):
+        pkg, load = plugin
+        _edit(
+            pkg,
+            "task.py",
+            'model_type = "chat"',
+            'model_type = "chat"\n    replay_infer = True',
+        )
+        await _plugin_run(tmp_path, load())
+        if change_call:
+            _edit(
+                pkg,
+                "task.py",
+                'pre["prompt"][0]["content"]',
+                'pre["prompt"][0]["content"] + "?"',
+            )
+        else:
+            _edit(pkg, "task.py", 'raw["question"]', 'str(raw["question"])')
+        plan = await _plugin_plan(tmp_path, load())
+        _, _, model, _, _ = await _plugin_run(tmp_path, load(), resume=True)
+        assert (
+            plan["to_infer"] == model.call_count == (len(SAMPLES) if change_call else 0)
+        )
+
+    @pytest.mark.anyio
+    @pytest.mark.parametrize("same_directory", [True, False])
+    async def test_report_only_argument_needs_no_judge(
+        self, tmp_path, plugin, same_directory
+    ):
+        pkg, load = plugin
+        _edit(pkg, "task.py", "judge=None):", "judge=None, k=1):")
+        _edit(
+            pkg,
+            "task.py",
+            "self._judge = judge",
+            "self._judge = judge\n        self._k = k",
+        )
+        _edit(
+            pkg,
+            "task.py",
+            "return summarize(finals, fails)",
+            "return {'k': self._k, **summarize(finals, fails)}",
+        )
+        cls = load()
+        root, *_ = await _plugin_run(tmp_path, cls)
+        model = MockCountingChatModel(answers=ANSWERS)
+        judge = _CountingJudge()
+        task = cls(
+            dataset=MockDataset(SAMPLES), model=model, name="qa", judge=judge, k=2
+        )
+        cfg = make_config(
+            tmp_path,
+            result_dir=str(root if same_directory else tmp_path / "new"),
+            resume=True if same_directory else str(root),
+        )
+        plan = await TaskRunner(task, cfg).plan_run()
+        assert plan["to_infer"] == plan["to_grade"] == 0
+        runner = TaskRunner(task, cfg)
+        report = await runner.arun()
+        assert report["k"] == 2 and report["total"] == 3
+        assert model.call_count == judge.call_count == 0
+        assert task.calls == {"postprocess": 0, "feedback": 0, "report": 1}
+        assert _meta(runner.root_dir)["runs"][-1]["reran"] == ["report"]
+
+    @pytest.mark.anyio
     async def test_a_report_change_rereports_without_a_model_or_judge(
         self, tmp_path, plugin
     ):

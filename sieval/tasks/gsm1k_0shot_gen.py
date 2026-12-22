@@ -156,6 +156,10 @@ class GSM1KZeroShotGenTask(
         dict[str, float | str | list[float] | dict[str, str]],
     ]
 ):
+    replay_infer = True
+    legacy_chat_prompt = True
+    postprocess_from_inference = True
+
     @override
     async def preprocess(self, raw, ctx):
         return build_prompt_record(

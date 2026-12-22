@@ -190,6 +190,8 @@ class HellaSwagFewShotPPLTask(
         dict[str, float | str | list[float] | dict[str, str]],
     ]
 ):
+    replay_infer = True
+
     requires = TaskRequirements(input_scoring=True)
 
     def __init__(

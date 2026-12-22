@@ -4,8 +4,8 @@ A resume rolls each recorded sample back to the earliest stage whose identity
 changed, and reruns from there:
 
 ==============================  ==============================================
-Data differs                    That sample reruns from the start.
-Preprocess differs              Every sample reruns from the start.
+Data differs                    Recheck that sample from the start.
+Preprocess differs              Recheck every sample from the start.
 Inference differs               Refused: :class:`StageResumeError` names it.
 Postprocess differs             ``postprocess`` onward reruns on the recorded
                                 inference.
@@ -15,6 +15,8 @@ Report differs                  ``report.json`` is recomputed from the
                                 recorded samples: no engine, no judge call.
 ==============================  ==============================================
 
+The runner can retain a recorded response when a task supports offline
+replay and the effective request for this sample still matches.
 A sample past iteration 0 restarts instead of rolling back to a grading stage:
 its later inference saw the old grader's feedback.
 
@@ -182,7 +184,7 @@ class ResumePlan(TypedDict):
     """What a resume of one task directory would do, from identities alone.
 
     ``rerun_from`` is the earliest stage a finished sample reruns from
-    (``preprocess`` restarts every sample), ``None`` if none changed; data is
+    (``preprocess`` rechecks every sample), ``None`` if none changed; data is
     decided per sample, so only compared here. ``refused`` is ``inference``
     when reusing the recorded inference would be refused. ``legacy_grader`` is
     set for a schema-1 directory: ``kept`` or ``regrade``.
@@ -204,6 +206,8 @@ def plan_resume(
     legacy_grader_keys: Iterable[str] = (),
     legacy_inference: str | None = None,
     checkpoint_numerics: Mapping[str, JSONValue] | None = None,
+    *,
+    require_request_key: bool = False,
 ) -> ResumePlan:
     """Compare a recorded ``meta.json`` with this run's identities, running nothing.
 
@@ -232,6 +236,8 @@ def plan_resume(
         block if isinstance(block, Mapping) else None,
         mine.get("digest") if isinstance(mine, Mapping) else None,
         legacy_inference,
+        request_key=mine.get("request_key") if isinstance(mine, Mapping) else None,
+        require_request_key=require_request_key,
         numerics=mine.get("numerics") if isinstance(mine, Mapping) else None,
         recorded_numerics=read_recorded_numerics(recorded_meta, checkpoint_numerics),
         parsers=mine.get("parsers") if isinstance(mine, Mapping) else None,
@@ -381,6 +387,7 @@ def task_resume_plan(
         task_cls, [j["role"] for j in judges], task_cls.services, list(args)
     )
     grading = grading_identities(code, judges, services, args, grader_task(task_cls))
+    applied = task.applied_request_args()
     current: dict[str, Any] = {
         "preprocess": task_preprocess_identity(task, code["preprocess"]),
         "inference": inference_identity(
@@ -393,7 +400,7 @@ def task_resume_plan(
                 inputs.recipe, inputs.stated_serving, inputs.checkpoint_numerics
             ),
             parsers=served_parsers(inputs.recipe, inputs.stated_serving),
-            applied=task.applied_request_args(),
+            applied=applied,
         ),
         **grading,
     }
@@ -408,6 +415,7 @@ def task_resume_plan(
             recipe=inputs.recipe,
         ),
         inputs.checkpoint_numerics,
+        require_request_key=bool(applied),
     )
 
 

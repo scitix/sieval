@@ -32,8 +32,8 @@ produced the current ``report.json``:
 ``report``       The same for ``report`` and ``problem_groups``.
 ===============  ============================================================
 
-A change to one stage reruns it and every stage after it; a ``preprocess``
-change restarts every sample.
+A change to ``preprocess`` rechecks every sample. The runner can reuse
+responses for matching requests and reruns affected grading stages.
 
 How the candidate is served is recorded per run in ``runs[].serving``
 (:func:`serving_fingerprint`) and never compared. A bound ``Model`` is
@@ -617,7 +617,7 @@ def request_key(
     :func:`model_request_args` and the task's inference arguments, without the
     model's ``extra`` or the transport keys a request digest also drops
     (``timeout``, ``stream``). Unlike the ``inference`` digest it leaves out
-    the window, numerics and runner keys, so no resume compares it. *applied*
+    the window, numerics and runner keys. Resume checks both keys. *applied*
     is what the task applies from its own ``args``
     (``Task.applied_request_args``), with the same transport keys dropped;
     absent when it holds none, so a task that applies nothing keeps its key.
@@ -734,6 +734,8 @@ def inference_matches(
     current: str | None,
     legacy: str | None = None,
     *,
+    request_key: str | None = None,
+    require_request_key: bool = False,
     numerics: Numerics | None = None,
     recorded_numerics: Numerics | None = None,
     parsers: Parsers | None = None,
@@ -743,7 +745,9 @@ def inference_matches(
 
     *legacy* is this run's :func:`legacy_inference_digest`, used for a block
     of a :data:`LEGACY_INFERENCE_SCHEMAS` schema. ``None`` when either digest
-    is unknown. Equal digests still differ when *numerics*, this run's
+    is unknown. The request key also covers task call-time overrides. A
+    directory predating that key can only match without such overrides.
+    Equal digests still differ when *numerics*, this run's
     :func:`served_numerics`, and *recorded_numerics*
     (:func:`read_recorded_numerics`) differ (:func:`numerics_differences`),
     and when *parsers* and *recorded_parsers* do (:func:`parsers_differences`).
@@ -751,7 +755,13 @@ def inference_matches(
     if not isinstance(recorded, Mapping):
         return None
     stage = recorded.get("inference")
-    theirs = stage.get("digest") if isinstance(stage, Mapping) else None
+    if not isinstance(stage, Mapping):
+        return None
+    if require_request_key and (not request_key or not stage.get("request_key")):
+        return None
+    if stage.get("request_key", request_key) != request_key and request_key is not None:
+        return False
+    theirs = stage.get("digest")
     mine = legacy if recorded.get("schema") in LEGACY_INFERENCE_SCHEMAS else current
     if not isinstance(theirs, str) or mine is None:
         return None
@@ -1488,7 +1498,8 @@ def grader_task_v0_10_0(task_cls: type) -> str:
 #: The Task methods each code-identified stage starts from.
 STAGE_ENTRY_METHODS: Mapping[str, tuple[str, ...]] = MappingProxyType(
     {
-        "preprocess": ("preprocess",),
+        # Either method may build the request. Revalidate when either changes.
+        "preprocess": ("preprocess", "infer"),
         "postprocess": ("postprocess",),
         "feedback": ("feedback",),
         "report": ("report", "problem_groups"),
@@ -1508,7 +1519,18 @@ SHARED_ENTRY_METHODS: tuple[str, ...] = (
 )
 
 #: Builtins that run, or look up, code no name in the source shows.
-_DYNAMIC_NAMES = frozenset({"eval", "exec", "globals", "locals", "vars", "__import__"})
+_DYNAMIC_NAMES = frozenset(
+    {
+        "eval",
+        "exec",
+        "globals",
+        "locals",
+        "vars",
+        "__import__",
+        "attrgetter",
+        "methodcaller",
+    }
+)
 
 #: Attributes that load or look up code no name in the source shows.
 _DYNAMIC_ATTRS = frozenset(
@@ -1520,6 +1542,8 @@ _DYNAMIC_ATTRS = frozenset(
         "run_module",
         "__dict__",
         "__getattribute__",
+        "attrgetter",
+        "methodcaller",
     }
 )
 
@@ -1558,7 +1582,7 @@ def _loaded_unfollowed(task_cls: type) -> set[str] | None:
         for node in ast.walk(tree):
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 methods.setdefault(node.name, []).append(node)
-    pending = ["preprocess", *SHARED_ENTRY_METHODS]
+    pending = [*STAGE_ENTRY_METHODS["preprocess"], *SHARED_ENTRY_METHODS]
     seen: set[str] = set()
     loaded: set[str] = set()
     while pending:
@@ -1567,6 +1591,8 @@ def _loaded_unfollowed(task_cls: type) -> set[str] | None:
             continue
         seen.add(name)
         refs = _Refs(methods.get(name, ()))
+        if refs.dynamic or refs.computed or "grader_args" in refs.loaded:
+            return None
         loaded |= refs.loaded
         pending.extend(a for a in refs.attrs if a in methods)
     return loaded
@@ -1872,6 +1898,47 @@ class _StageWalker:
             )
         self.methods.setdefault(attr, []).append((module, unit))
 
+    def direct_args(self) -> set[str]:
+        """Constructor arguments only stored under their expected attribute.
+
+        A derived or forwarded argument may affect another attribute the walk
+        cannot link back to its source. Keep those arguments in every stage.
+        """
+        if _overrides_grader_args(self.task_cls):
+            return set()
+        stored: set[str] = set()
+        other: set[str] = set()
+        for name, unit in self.methods.get("__init__", ()):
+            module = self.module(name)
+            if module is None:
+                return set()
+            for stmt in module.units[unit].body:
+                if (
+                    isinstance(stmt, ast.Assign)
+                    and len(stmt.targets) == 1
+                    and isinstance(target := stmt.targets[0], ast.Attribute)
+                    and isinstance(target.value, ast.Name)
+                    and target.value.id == "self"
+                    and isinstance(stmt.value, ast.Name)
+                    and target.attr in (stmt.value.id, "_" + stmt.value.id)
+                ):
+                    stored.add(stmt.value.id)
+                    continue
+                # Pure argument validation leaves no state on the success path.
+                if (
+                    isinstance(stmt, ast.If)
+                    and not stmt.orelse
+                    and len(stmt.body) == 1
+                    and isinstance(stmt.body[0], ast.Raise)
+                    and not any(
+                        isinstance(n, (ast.Call, ast.NamedExpr))
+                        for n in ast.walk(stmt.test)
+                    )
+                ):
+                    continue
+                other.update(n.id for n in ast.walk(stmt) if isinstance(n, ast.Name))
+        return stored - other
+
     def unreached(self) -> dict[str, dict[str, str]]:
         """Files of each package outside ``sieval`` that no stage reaches.
 
@@ -1992,6 +2059,7 @@ class _StageWalk:
         self.file_modules: set[str] = set()
         #: Attributes a whole module reads anywhere: any of its code may run.
         self.whole_loaded: set[str] = set()
+        self.unknown_arguments = False
         self._pending: list[tuple[str, str]] = []
         self._pending_shells: list[str] = []
         self._pending_whole: list[str] = []
@@ -2143,6 +2211,8 @@ class _StageWalk:
         if refs.files:
             self.file_modules.add(name)
         self.whole_loaded |= refs.loaded
+        if refs.dynamic or refs.computed:
+            self.unknown_arguments = True
         loads = sorted({d for d in refs.dynamic if d in _LOADERS})
         if loads and name.partition(".")[0] != "sieval":
             # It may load any file of its package, which no import shows and
@@ -2164,6 +2234,12 @@ class _StageWalk:
                     self.reach_module(module, attr)
             else:
                 self.reach_module(module, None)
+
+    def reads_all_args(self) -> bool:
+        """The public argument mapping can expose any constructor setting."""
+        return (
+            self.unknown_arguments or "grader_args" in self.loaded | self.whole_loaded
+        )
 
     def reads(self, attrs: Iterable[str], strings: Iterable[str] = ()) -> bool:
         """Whether this stage's code reads one of *attrs*, a string of
@@ -2220,6 +2296,7 @@ class StageCode(TypedDict):
     services: bool
     fallback: NotRequired[str]
     args: NotRequired[list[str]]
+    unread_args: NotRequired[list[str]]
     splits: NotRequired[bool]
     files: NotRequired[list[str]]
 
@@ -2253,10 +2330,12 @@ def stage_code(
     (:func:`_package_data`). A module that reads a file at import adds its
     package's data files without falling back, named in ``files``.
 
-    ``args`` names the *args* ``preprocess`` reads as ``self.<name>``,
+    ``args`` names the *args* ``preprocess`` or ``infer`` reads as ``self.<name>``,
     ``self._<name>`` or an attribute stored from one; all of them under a
     fallback, or when the task overrides ``grader_args``, which may return an
-    argument kept under another name. ``splits`` is whether it reads a split
+    argument kept under another name. For a grading stage, ``unread_args``
+    lists only arguments proved independent of that stage. Unknown arguments
+    remain included. ``splits`` is whether it reads a split
     beyond the sample (:data:`_SPLIT_READS`).
     """
     arg_names = sorted(set(args))
@@ -2272,6 +2351,7 @@ def stage_code(
         walker, reason = None, str(exc)
     own_judges = walker is not None and "judge_models" in walker.methods
     unreached = walker.unreached() if walker is not None else {}
+    direct = walker.direct_args() if walker is not None and arg_names else set()
     whole: dict[str, str] | None = None
     grading_reason = reason
     for stage in ("preprocess", *GRADING_STAGES):
@@ -2293,6 +2373,14 @@ def stage_code(
                 }
                 if stage == "preprocess":
                     _preprocess_entry(entry, walk, walker, arg_names)
+                elif stage in walker.methods and direct and not walk.reads_all_args():
+                    entry["unread_args"] = [
+                        arg
+                        for arg in arg_names
+                        if arg in direct
+                        and not walk.reads((arg, f"_{arg}"))
+                        and not {arg, f"_{arg}"} & walk.whole_loaded
+                    ]
                 out[stage] = entry
                 continue
         if stage != "preprocess":
@@ -2315,11 +2403,15 @@ def _preprocess_entry(
     entry: StageCode, walk: _StageWalk, walker: _StageWalker, args: list[str]
 ) -> None:
     """Add what :func:`stage_code` records for ``preprocess`` alone to *entry*."""
-    if _overrides_grader_args(walker.task_cls):
+    if _overrides_grader_args(walker.task_cls) or walk.reads_all_args():
         entry["args"] = list(args)
         entry["splits"] = bool((walk.loaded | walk.whole_loaded) & _SPLIT_READS)
     elif "preprocess" in walker.methods:
-        entry["args"] = [a for a in args if walk.reads((a, f"_{a}"))]
+        entry["args"] = [
+            a
+            for a in args
+            if walk.reads((a, f"_{a}")) or {a, f"_{a}"} & walk.whole_loaded
+        ]
         entry["splits"] = bool((walk.loaded | walk.whole_loaded) & _SPLIT_READS)
     else:
         loaded = _loaded_unfollowed(walker.task_cls)
@@ -2654,18 +2746,19 @@ def grading_identities(
     """Build the ``postprocess``, ``feedback`` and ``report`` identities.
 
     Each holds its stage's code (*code*, from :func:`stage_code`), the task
-    class and :meth:`~sieval.core.tasks.task.Task.grader_args`. ``feedback``
-    holds every judge and service; another stage holds those its code reads
-    (agieval's extractor, were it called in ``postprocess``).
+    class and the :meth:`~sieval.core.tasks.task.Task.grader_args` it may read.
+    Feedback includes every judge and service. The other stages include only
+    the roles they read, such as an extractor called from postprocess.
     """
     out: dict[str, GradingIdentity] = {}
     for stage in GRADING_STAGES:
         stage_code_ = code[stage]
+        unread = set(stage_code_.get("unread_args", ()))
         identity: GradingIdentity = {
             "digest": "",
             "task": task,
             "modules": dict(stage_code_["modules"]),
-            "args": dict(args),
+            "args": {key: value for key, value in args.items() if key not in unread},
         }
         feedback = stage == "feedback"
         read = set(stage_code_["judges"])

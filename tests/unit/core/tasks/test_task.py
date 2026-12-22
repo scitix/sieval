@@ -114,6 +114,40 @@ class _ConcreteTask(Task):
         return {"total": len(finals)}
 
 
+def test_replay_promises_follow_the_methods_they_cover():
+    class Pure(_ConcreteTask):
+        replay_infer = True
+        legacy_chat_prompt = True
+        postprocess_from_inference = True
+
+    class ReportOnly(Pure):
+        async def report(self, finals, fails):
+            return {}
+
+    class NewPrompt(Pure):
+        async def preprocess(self, raw, ctx):
+            return raw
+
+    class NewRequest(Pure):
+        async def infer(self, pre, ctx):
+            return pre
+
+    class NewExtraction(Pure):
+        async def postprocess(self, inf, ctx):
+            return inf
+
+    class Reconfirmed(NewPrompt):
+        replay_infer = True
+
+    assert ReportOnly.replay_infer and ReportOnly.postprocess_from_inference
+    assert not NewPrompt.replay_infer and NewPrompt.postprocess_from_inference
+    assert not NewRequest.replay_infer and NewRequest.postprocess_from_inference
+    assert NewExtraction.replay_infer and not NewExtraction.postprocess_from_inference
+    assert Reconfirmed.replay_infer
+    assert ReportOnly.legacy_chat_prompt and NewExtraction.legacy_chat_prompt
+    assert not NewRequest.legacy_chat_prompt and not Reconfirmed.legacy_chat_prompt
+
+
 class _ModelLessTask(_ConcreteTask):
     requires_model = False
 

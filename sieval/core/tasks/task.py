@@ -10,7 +10,7 @@ from collections.abc import Callable, Hashable, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from dataclasses import replace
 from types import MappingProxyType
-from typing import ClassVar, Literal, Protocol, cast
+from typing import Any, ClassVar, Literal, Protocol, cast
 
 from sieval.core.datasets import (
     REPEAT_GROUP_COLUMN,
@@ -169,6 +169,32 @@ class Task[
     services: ClassVar[AbstractSet[str]] = frozenset()
     context_overflow: ClassVar[Literal["score", "fail"]] = "score"
     python_requires: ClassVar[Mapping[str, str]] = MappingProxyType({})
+
+    #: Opt in only for deterministic, offline preprocess and infer. All external
+    #: work must be direct agenerate / alogprobs calls to the candidate model.
+    #: Resume planning may execute both methods with model sends disabled.
+    replay_infer: ClassVar[bool] = False
+    #: Historical runs of this task made exactly one chat call and passed
+    #: pre["prompt"] verbatim. A legacy trace may omit the messages themselves.
+    legacy_chat_prompt: ClassVar[bool] = False
+    #: Postprocess depends only on inference output and tracked settings.
+    #: No raw sample, prompt, reference, or other context is read.
+    postprocess_from_inference: ClassVar[bool] = False
+
+    def __init_subclass__(cls, **kwargs: Any) -> None:
+        super().__init_subclass__(**kwargs)
+        # A promise covers the implementation that declared it. Reconfirm it
+        # when replacing a method, including via a mixin.
+        for flag, methods in (
+            ("replay_infer", ("preprocess", "infer")),
+            ("legacy_chat_prompt", ("preprocess", "infer")),
+            ("postprocess_from_inference", ("postprocess",)),
+        ):
+            if flag in vars(cls) or not getattr(cls, flag):
+                continue
+            owner = next(base for base in cls.__mro__[1:] if flag in vars(base))
+            if any(getattr(cls, m) is not getattr(owner, m) for m in methods):
+                setattr(cls, flag, False)
 
     def __init__(
         self,
@@ -460,16 +486,11 @@ class Task[
         return args
 
     def applied_request_args(self) -> Mapping[str, JSONValue]:
-        """Request arguments the task applies from its own ``args``, for
-        ``request_key`` only.
+        """Call-time overrides included in the cross-model request key.
 
-        Report an argument ``preprocess`` also reads: a change to it then
-        reruns every sample, and this hook only makes the change visible in
-        ``identity.inference.request_key``, which no resume compares. An
-        argument ``preprocess`` does not read is compared nowhere, so a
-        resumed directory would keep its samples and record the new key. The
-        default reports a ``self._max_tokens`` the task holds when it is an
-        integer; override it to report more.
+        A resume also checks this key, even if only ``infer`` reads the
+        override. The default reports a task-held integer ``_max_tokens``.
+        Declare additional request parameters in :meth:`inference_args`.
         """
         args: dict[str, JSONValue] = {}
         max_tokens = getattr(self, "_max_tokens", None)

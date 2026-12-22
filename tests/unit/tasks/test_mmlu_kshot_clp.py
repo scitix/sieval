@@ -15,6 +15,7 @@ from sieval.core.models import (
     TopKEntry,
 )
 from sieval.core.models.gen_model import GenModel
+from sieval.core.runners import TaskRunner
 from sieval.core.tasks import (
     TaskContext,
     build_judgement_record,
@@ -29,7 +30,7 @@ from sieval.tasks.mmlu_kshot_clp import (
     _format_example,
     _format_subject,
 )
-from tests.conftest import HandlerTransport
+from tests.conftest import HandlerTransport, make_config
 
 
 class _ScriptedGenModel(GenModel):
@@ -372,3 +373,16 @@ async def test_preprocess_raises_for_subject_absent_from_dev():
 
     with pytest.raises(ValueError, match=r"has 0 'dev' exemplars; need n_shot=5"):
         await task.preprocess(test, TaskContext(sample_id=0, raw_sample=test))
+
+
+@pytest.mark.anyio
+async def test_replay_top_logprobs_on_a_corrected_label(tmp_path):
+    async def score(sample, **config):
+        model = _ScriptedGenModel()
+        task = MMLUFewShotCLPTask(_dataset([], [sample]), model, n_shot=0)
+        report = await TaskRunner(task, make_config(tmp_path, **config)).arun()
+        return report["score"], model.call_count
+
+    assert await score(_sample()) == (100, 1)
+    assert await score(_sample(answer=1), resume=True) == (0, 0)
+    assert await score(_sample(question="Changed?"), resume=True) == (100, 1)

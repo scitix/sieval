@@ -41,6 +41,7 @@ from sieval.core.models.overflow import (
     is_recorded_context_overflow,
     overflow_scope,
 )
+from sieval.core.models.replay import CallTrace, trace_calls
 from sieval.core.models.request_log import (
     StageScope,
     stage_model_calls,
@@ -148,6 +149,14 @@ from sieval.core.utils.meta import (
 )
 
 from .engine_loss import EngineDiedError, EngineGuard
+from .request_reuse import (
+    candidate_roles,
+    judge_roles,
+    recorded_calls,
+    recorded_judges,
+    refresh,
+    responses,
+)
 from .resume_gate import (
     ResumeAction,
     ResumeVersionError,
@@ -688,6 +697,14 @@ class TaskRunner:
         # Context overflows an earlier run recorded as failed inference, by
         # sample: a resume scores them from the recorded refusal (`_infer`).
         self._overflow_replays: dict[str | int, str] = {}
+        # Sample-local traces never cross a run or a sampling slot.
+        self._turns: dict[str | int, int] = {}
+        self._feedback_replay: dict[str | int, CallTrace] = {}
+        self._feedback_roles: dict[int, str] = {}
+        self._request_builder_changed = False
+        self._legacy_direct = False
+        self._prefixes: dict[str | int, CallTrace] = {}
+        self._refreshed: dict[str | int, TaskContext] = {}
         self._data_match: bool | None = None
         self._resume_plan: ResumeOutcomes | None = None
         self._unverified_inference = 0
@@ -1049,6 +1066,11 @@ class TaskRunner:
             if changed:
                 # Rewritten whole as this run's records, which supersede the
                 # recorded ones on load.
+                if self._refreshed and self._record_each_stage:
+                    # A subsequent snapshot loads its dependencies by stage.
+                    # Supersede the old reference before recording the rewind.
+                    await self._saver.write_records(self._refreshed.values())
+                    self._refreshed.clear()
                 await self._saver.write_records(self._contexts[sid] for sid in changed)
 
             for ctx in self._contexts.values():
@@ -1258,6 +1280,18 @@ class TaskRunner:
         if any(_reuses_inference(c) for c in self._contexts.values()):
             self._check_inference(inference)
         self._grading_change = self._recorded_grading_change()
+        block = (self._recorded or {}).get("identity") or {}
+        # Two classes can share a module digest even when they construct
+        # different calls (e.g. a task outside the walked packages).
+        self._request_builder_changed = self._task.replay_infer and (
+            (block.get("postprocess") or {}).get("task")
+            != grader_task(type(self._task))
+        )
+        self._legacy_direct = bool(
+            self._task.legacy_chat_prompt
+            and block.get("schema") == 5
+            and not self._request_builder_changed
+        )
         await self._hydrate_initial(resumed=True)
         # Decide per sample what a resume keeps before failures roll back,
         # so a sample that failed in grading regrades rather than reinfers.
@@ -1795,11 +1829,23 @@ class TaskRunner:
                 if hook_meta:
                     meta.update(hook_meta)
 
+            if trace is not None:
+                values = (
+                    list(responses(inner))
+                    if stage == TaskStage.INFERRED
+                    else list(iter_grader_outputs(inner))
+                )
+                stamps = trace.stamps(list(values))
+                if stamps:
+                    meta.setdefault("identity", {}).update(stamps)
+                if trace.reused:
+                    meta.setdefault("identity", {})["replayed"] = str(trace.reused)
+
             # 4. Record usage from model_calls
             model_calls = meta.get("model_calls", [])
             # Any stage: agieval's extractor is a judge called from `infer`.
             self._observe_judge_versions(model_calls)
-            for call in model_calls:
+            for call in model_calls[trace.reused if trace else 0 :]:
                 if call.get("usage"):
                     self._profiler.record_model_usage(
                         call["usage"], stage_name=stage.value
@@ -1836,6 +1882,27 @@ class TaskRunner:
                 return next_ctx.iterate()
             return ctx
 
+        trace = None
+        if (
+            action == TaskAction.INFER
+            and self._task.replay_infer
+            and isinstance(self._subject, Model)
+        ):
+            trace = self._prefixes.pop(ctx.sample_id, None) or CallTrace(
+                candidate_roles(self._subject, ctx)
+            )
+            if ctx.iteration <= self._turns.get(ctx.sample_id, -1):
+                old = await self._loader.recorded_turn(ctx.sample_id, ctx.iteration)
+                if old is not None:
+                    trace.previous = recorded_calls(
+                        old, TaskStage.INFERRED, responses(old.infer_result)
+                    )
+                if not trace.previous:
+                    self._turns.pop(ctx.sample_id, None)
+        elif action == TaskAction.FEEDBACK and self._feedback_roles:
+            trace = self._feedback_replay.pop(ctx.sample_id, None) or CallTrace(
+                self._feedback_slots(ctx)
+            )
         self._ran_actions.add(action)
         guard = (
             self._engine_guard.guard(action)
@@ -1851,7 +1918,13 @@ class TaskRunner:
                         new_ctx = _run_stage(TaskStage.PREPROCESSED, r)
 
                     case TaskAction.INFER:
-                        r, overflows = await self._infer(ctx)
+                        with trace_calls(trace):
+                            r, overflows = await self._infer(ctx)
+                        if trace and (
+                            trace.reused != len(trace.previous)
+                            or len(trace.keys) != trace.reused
+                        ):
+                            self._turns.pop(ctx.sample_id, None)
                         new_ctx = _run_stage(TaskStage.INFERRED, r, overflows=overflows)
 
                     case TaskAction.POSTPROCESS:
@@ -1859,9 +1932,10 @@ class TaskRunner:
                         new_ctx = _run_stage(TaskStage.POSTPROCESSED, r)
 
                     case TaskAction.FEEDBACK:
-                        finalize, fb = await self._task.feedback(
-                            ctx.postprocess_result, ctx
-                        )
+                        with trace_calls(trace):
+                            finalize, fb = await self._task.feedback(
+                                ctx.postprocess_result, ctx
+                            )
                         new_ctx = _run_stage(TaskStage.FEEDBACK, fb, finalize=finalize)
 
         except Exception as e:
@@ -2452,6 +2526,8 @@ class TaskRunner:
                 reason = "the served model's numerics: " + "; ".join(numerics)
             elif recorded == current["digest"] and parsers:
                 reason = "how the engine parses its output: " + "; ".join(parsers)
+            elif recorded == current["digest"]:
+                reason = "the task's applied request arguments differ or are unknown"
             else:
                 reason = f"recorded {recorded}, now {current['digest']}"
         elif identity is None and (
@@ -2600,6 +2676,7 @@ class TaskRunner:
             self._legacy_grader_keys(),
             self._legacy_inference_digest(),
             self._checkpoint_numerics,
+            require_request_key=bool(self._task.applied_request_args()),
         )
         if plan["legacy_preprocess"] and self._legacy_prompts_match is not None:
             plan["stages"]["preprocess"] = (
@@ -2789,8 +2866,12 @@ class TaskRunner:
     async def _current_prompt_digest(self, ctx: TaskContext) -> str | None:
         """What this run's ``preprocess`` makes of *ctx*'s sample, digested."""
         fresh = self._task.make_context(ctx.sample_id)
+        probe = CallTrace({}, offline=True)
         try:
-            result = await self._task.preprocess(fresh.raw_sample, fresh)
+            with trace_calls(probe):
+                result = await self._task.preprocess(fresh.raw_sample, fresh)
+            if probe.missed:
+                return None
         except Exception as exc:
             logger.warning("preprocess failed for {}: {}", ctx.sample_id, exc)
             return None
@@ -2801,11 +2882,10 @@ class TaskRunner:
         """Decide, per recorded sample, what this resume keeps.
 
         Each sample rolls back to the earliest stage that changed for it:
-        changed data or preprocess restarts it (a preprocess change restarts
-        every sample: all were stamped alike); a changed postprocess rolls it
-        back to its recorded inference, a changed feedback to its recorded
-        postprocess; a sample past iteration 0 restarts instead, since its
-        later inference saw the old feedback. A changed report keeps every
+        data and preprocess changes recheck the candidate request where
+        possible. A changed postprocess rolls back to recorded inference,
+        a changed feedback to recorded postprocess. Later iterations restart
+        and compare their requests in order. A changed report keeps every
         sample and recomputes ``report.json``. Samples outside the dataset are
         dropped. Returns the samples to rewrite as this run's.
         """
@@ -2833,6 +2913,26 @@ class TaskRunner:
                 counts["dropped"] += 1
                 continue
             outcome, new_ctx = await self._plan_sample(ctx)
+            if (
+                self._feedback_roles
+                and outcome in ("regraded", "repostprocessed")
+                and (prior := recorded_judges(ctx))
+            ):
+                self._feedback_replay[sid] = CallTrace(
+                    self._feedback_slots(new_ctx), prior
+                )
+            if (
+                ctx.iteration
+                and outcome == "restarted"
+                and self._task.replay_infer
+                and self._record_each_stage
+                and ctx.stage == TaskStage.FINAL
+                and self._recorded_model() is not None
+                and not self._model_differs()
+                and not self._config.stage_meta_hook
+                and not self._config.stage_meta_hooks
+            ):
+                self._turns[sid] = ctx.iteration
             counts[outcome] += 1
             if new_ctx is not ctx:
                 self._contexts[sid] = new_ctx
@@ -2870,9 +2970,10 @@ class TaskRunner:
         """One sample's resume: ``(outcome, context to continue from)``."""
         if self._trusts_unrecorded() or ctx.stage is TaskStage.INITIAL:
             return "kept", ctx
+        recorded_repeat = ctx.repeat_index
         ctx = self._ensure_raw_sample(ctx)
         restart = self._task.make_context(ctx.sample_id)
-        current_data = self._safe_digest(ctx.raw_sample)
+        current_data = self._safe_digest(restart.raw_sample)
         stamps = recorded_sample_digests(ctx)
         data = stamps["data"]
         derived = stamps["source"] == "derived"
@@ -2896,14 +2997,56 @@ class TaskRunner:
                     task=self._task.name,
                 )
             data = current_data if match else None
-        if data is None or data != current_data:
-            return "restarted", restart
-        if ctx.preprocess_result is not None:
-            if self._sample_preprocess_changed(stamps["preprocess"]):
-                self._preprocess_restarted = True
+        changed_data = data is None or data != current_data
+        changed_code = ctx.preprocess_result is not None and (
+            self._request_builder_changed
+            or self._sample_preprocess_changed(stamps["preprocess"])
+        )
+        if changed_data or changed_code:
+            self._preprocess_restarted |= changed_code
+            if (
+                not self._task.replay_infer
+                or not isinstance(self._subject, Model)
+                or self._recorded_model() is None
+                or self._model_differs()
+                or recorded_repeat != restart.repeat_index
+                or current_data is None
+                or derived
+                or self._config.stage_meta_hook
+                or self._config.stage_meta_hooks
+            ):
                 return "restarted", restart
-            if derived:
-                ctx = self._stamp_input(ctx, current_data)
+            updated = await refresh(
+                self._task,
+                ctx,
+                restart,
+                self._subject,
+                self._sizing(),
+                self._input_stamp(current_data),
+                self._prefixes,
+                self._legacy_direct,
+            )
+            if updated is None:
+                return "restarted", restart
+            if self._record_each_stage:
+                self._refreshed[ctx.sample_id] = restart.to_preprocessed(
+                    updated.preprocess_result,
+                    meta=updated.stage_meta[TaskStage.PREPROCESSED.value][-1],
+                ).make_snapshot()
+            changed_input = (
+                changed_data or updated.preprocess_result != ctx.preprocess_result
+            )
+            ctx = updated
+            if changed_input:
+                if (
+                    self._task.postprocess_from_inference
+                    and ctx.postprocess_result is not None
+                    and self._sample_grading_change(ctx) != "postprocess"
+                ):
+                    return "regraded", self._to_refeed(ctx)
+                return "repostprocessed", self._to_regrade(ctx)
+        elif derived and ctx.preprocess_result is not None:
+            ctx = self._stamp_input(ctx, current_data)
         if not has_graded(ctx):
             return "kept", ctx
         change = self._sample_grading_change(ctx)
@@ -3143,6 +3286,8 @@ class TaskRunner:
             current["digest"] if current is not None else None,
             self._legacy_inference_digest(),
             numerics=current.get("numerics") if current is not None else None,
+            request_key=(current or {}).get("request_key"),
+            require_request_key=bool(self._task.applied_request_args()),
             recorded_numerics=self._recorded_numerics(),
             parsers=current.get("parsers") if current is not None else None,
             recorded_parsers=read_recorded_parsers(self._recorded),
@@ -3169,6 +3314,12 @@ class TaskRunner:
             logger.warning("Serving fingerprint unavailable: {}", exc)
             return None
 
+    def _feedback_slots(self, ctx: TaskContext) -> dict[int, str]:
+        return {
+            key: digest([role, ctx.sample_id, ctx.repeat_index, ctx.iteration])
+            for key, role in self._feedback_roles.items()
+        }
+
     def _grading_identities(self) -> dict[str, GradingIdentity] | None:
         """This run's ``postprocess``, ``feedback`` and ``report`` identities.
 
@@ -3183,6 +3334,8 @@ class TaskRunner:
                 versions=self._judge_versions,
                 weights=self._judge_weights,
             )
+            if judges and self._task.replay_infer:
+                self._feedback_roles = judge_roles(self._task, self._judge_weights)
             task_cls = type(self._task)
             code = self._stage_code_once([j["role"] for j in judges])
             grading = grading_identities(

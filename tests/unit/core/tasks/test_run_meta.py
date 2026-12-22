@@ -462,6 +462,20 @@ class TestInferenceMatches:
         assert inference_matches(block, "sha256:a", "sha256:old") is True
         assert inference_matches(block, "sha256:b", "sha256:a") is False
 
+    def test_call_time_arguments_need_a_recorded_key(self):
+        block = {"schema": IDENTITY_SCHEMA, "inference": {"digest": "sha256:a"}}
+        assert (
+            inference_matches(
+                block, "sha256:a", request_key="q", require_request_key=True
+            )
+            is None
+        )
+        assert inference_matches(block, "sha256:a", request_key="q") is True
+        block["inference"]["request_key"] = "q"
+        assert inference_matches(block, "sha256:a", request_key="q") is True
+        assert inference_matches(block, "sha256:a", request_key="r") is False
+        assert inference_matches(block, "sha256:a", require_request_key=True) is None
+
     @pytest.mark.parametrize("schema", [1, 2, 3])
     def test_an_older_schema_compares_the_digest_it_was_written_with(self, schema):
         block = {"schema": schema, "inference": {"digest": "sha256:old"}}
@@ -716,8 +730,7 @@ class TestRequestKey:
         )
 
     def test_what_a_task_applies_changes_the_key_not_the_digest(self):
-        """#309: two budgets a task applies from its own args differ in the key;
-        resume, which compares the digest, is unaffected."""
+        """Two task-held budgets have different request keys and equal digests."""
         model = MockChatModel(temperature=0.6)
         plain = self._identity(model)
         small = self._identity(model, applied={"max_tokens": 4096})

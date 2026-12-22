@@ -440,7 +440,7 @@ class TestInferenceIdentityFromRunner:
 
 
 class TestRequestKey:
-    """``inference.request_key``: recorded for readers, never compared."""
+    """``inference.request_key``: guards task-level request overrides."""
 
     @pytest.mark.anyio
     async def test_recorded_beside_the_digest_and_equal_across_windows(self, tmp_path):
@@ -500,27 +500,42 @@ class TestRequestKey:
         assert recorded[0]["digest"] == recorded[1]["digest"]
 
     @pytest.mark.anyio
-    async def test_a_budget_preprocess_reads_reruns_every_sample(self, tmp_path):
-        """The supported shape: ``preprocess`` reads the budget, so a resume
-        with another value reruns every sample and records the new key."""
-        await TaskRunner(
-            BudgetTask(MockDataset(SAMPLES), MockCountingChatModel(answers=ANSWERS)),
-            make_config(tmp_path),
-        ).arun()
-        root = tmp_path / "results"
-        before = _meta(root)["identity"]["inference"]["request_key"]
+    @pytest.mark.parametrize("same_directory", [False, True])
+    @pytest.mark.parametrize("reads_in_preprocess", [False, True])
+    async def test_changed_call_time_budget_refuses_resume(
+        self, tmp_path, same_directory, reads_in_preprocess
+    ):
+        """A changed budget requires a fresh run even if only infer reads it."""
 
+        class CallTimeBudget(RecordTask):
+            def __init__(self, dataset, model, name=None, max_tokens=4096):
+                super().__init__(dataset, model, name)
+                self._max_tokens = max_tokens
+
+            async def infer(self, pre, ctx):
+                return await self.model.agenerate(
+                    pre["prompt"], max_tokens=self._max_tokens
+                )
+
+        task_cls = BudgetTask if reads_in_preprocess else CallTimeBudget
+        task = task_cls(MockDataset(SAMPLES), MockCountingChatModel(answers=ANSWERS))
+        first = TaskRunner(task, make_config(tmp_path))
+        await first.arun()
+        before = _meta(first.root_dir)
         model = MockCountingChatModel(answers=ANSWERS)
-        runner = TaskRunner(
-            BudgetTask(MockDataset(SAMPLES), model, max_tokens=32768),
-            make_config(tmp_path, resume=True),
+        task = task_cls(MockDataset(SAMPLES), model, max_tokens=32768)
+        cfg = (
+            make_config(tmp_path, resume=True)
+            if same_directory
+            else make_config(tmp_path / "other", resume=str(first.root_dir))
         )
-        await runner.arun()
-
-        assert model.call_count == len(SAMPLES)
-        inference = _meta(root)["identity"]["inference"]
-        assert inference["request_key"] != before
-        assert inference["request_key"] == runner.request_identity()
+        runner = TaskRunner(task, cfg)
+        with pytest.raises(StageResumeError, match="inference"):
+            await runner.plan_run()
+        with pytest.raises(StageResumeError, match="inference"):
+            await TaskRunner(task, cfg).arun()
+        assert model.call_count == 0
+        assert _meta(first.root_dir) == before
 
 
 def _counting_task(model_cls=MockCountingChatModel):

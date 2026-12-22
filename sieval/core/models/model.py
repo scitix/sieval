@@ -96,6 +96,7 @@ from .overflow import (
     overflow_output,
 )
 from .reconcile import CheckStage, DeferredCheck, RuntimeBindingPlan
+from .replay import ReplayMiss, current_trace, response_fingerprint
 from .request_log import (
     LimiterLoad,
     observe_call,
@@ -815,6 +816,8 @@ class Model:
     ) -> Response:
         """Send what :meth:`_prepare` prepared, and check what came back."""
 
+        trace = current_trace()
+        slot = trace.record(self, projected, prepared) if trace is not None else None
         # Before observe_call reads the limiters, so a pending budget is logged.
         budget = await self._pool.admission()
         # Count outside the generation log so tokenization is never a retry.
@@ -857,7 +860,24 @@ class Model:
             response,
         )
         self._run_request_checks(projected, response, active_capabilities)
-        return replace(response, provenance=self._provenance(response))
+        response = replace(response, provenance=self._provenance(response))
+        if trace is not None and slot is not None:
+            trace.pending[id(response)] = slot
+        return response
+
+    def _output(
+        self, response: Response, budget: dict[str, JSONValue] | None = None
+    ) -> ModelOutput:
+        output = response_to_model_output(self.meta(), response)
+        if budget is not None:
+            output.budget = budget
+        trace = current_trace()
+        if (
+            trace is not None
+            and (slot := trace.pending.pop(id(response), None)) is not None
+        ):
+            trace.outputs[slot] = response_fingerprint(output)
+        return output
 
     def _request_log_model(self) -> dict[str, JSONValue]:
         """The model as a request record names it; no endpoint or credential."""
@@ -958,6 +978,47 @@ class Model:
             ),
         )
 
+    def _replay(self, req: Request) -> ModelOutput | None:
+        """Use a recorded token count only for an identical sized request."""
+        trace = current_trace()
+        assert trace is not None
+        try:
+            return self._match_previous(req)
+        except ReplayMiss:
+            # Task code may catch the miss and try a different request.
+            trace.missed = True
+            if trace.offline:
+                raise
+            return None
+
+    def _match_previous(self, req: Request) -> ModelOutput | None:
+        trace = current_trace()
+        assert trace is not None
+        scope = current_overflow_scope()
+        sizing = scope.sizing if scope is not None and scope.model is self else None
+        if sizing is not None and trace.reused < len(trace.previous):
+            budget = trace.previous[trace.reused][1].budget
+            if sizing.ceiling is not None and req.sampling.max_tokens not in (
+                None,
+                sizing.ceiling,
+            ):
+                raise ReplayMiss
+            ceiling = sizing.ceiling or req.sampling.max_tokens
+            if ceiling is not None:
+                count = budget.get("prompt_tokens") if budget else None
+                if not isinstance(count, int) or count < 0:
+                    raise ReplayMiss
+                sent = size_budget(
+                    ceiling, count, sizing, reasoning_budget=req.reasoning.budget_tokens
+                )
+                if sent < 1 or budget != budget_record(
+                    ceiling=ceiling, sent=sent, prompt_tokens=count, sizing=sizing
+                ):
+                    raise ReplayMiss
+                req = replace(req, sampling=replace(req.sampling, max_tokens=sent))
+        projected, prepared, _ = self._prepare(req)
+        return trace.answer(self, projected, prepared)
+
     async def agenerate(self, prompt: object, **kwargs: object) -> ModelOutput:
         """Generate one output.
 
@@ -969,11 +1030,18 @@ class Model:
         """
         req = self._build_generate_request(prompt, **kwargs)
         timeout = self._request_timeout(kwargs)
+        trace = current_trace()
+        if (
+            trace is not None
+            and (trace.offline or trace.previous)
+            and (answer := self._replay(req)) is not None
+        ):
+            return answer
         scope = current_overflow_scope()
         if scope is None:
             with request_timeout_scope(timeout):
                 response = await self.arun(req)
-            return response_to_model_output(self.meta(), response)
+            return self._output(response)
         slot, recorded = scope.ask(self, req)
         if recorded is not None:
             return self._answer(scope, slot, req, recorded)
@@ -1049,7 +1117,7 @@ class Model:
                     prompt_tokens=prompt_tokens,
                     count_attempted=count_attempted,
                 )
-            output = response_to_model_output(self.meta(), response)
+            output = self._output(response, budget)
         except Exception as exc:
             message = context_overflow_message(exc) if scope.model is self else None
             if message is None:
@@ -1065,8 +1133,6 @@ class Model:
                 scope.answered(slot, message)
                 raise
             return self._answer(scope, slot, req, message)
-        if budget is not None:
-            output = replace(output, budget=budget)
         scope.answered(slot, output)
         return output
 
@@ -1156,6 +1222,13 @@ class Model:
             temperature=temperature,
             **kwargs,
         )
+        trace = current_trace()
+        if (
+            trace is not None
+            and (trace.offline or trace.previous)
+            and (answer := self._replay(req)) is not None
+        ):
+            return answer
         try:
             with request_timeout_scope(self._request_timeout(kwargs)):
                 response = await self.arun(req)
@@ -1172,7 +1245,7 @@ class Model:
             and response.top_logprobs is None
         ):
             raise RuntimeError("logprobs requested but the server returned none.")
-        return response_to_model_output(self.meta(), response)
+        return self._output(response)
 
     def _coerce_input(self, prompt: object) -> ModelInput:
         if isinstance(prompt, CompletionInput | ChatInput):

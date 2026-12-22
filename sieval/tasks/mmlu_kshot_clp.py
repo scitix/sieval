@@ -134,6 +134,9 @@ class MMLUFewShotCLPTask(
         dict[str, float | str | list[float] | dict[str, str]],
     ]
 ):
+    replay_infer = True
+    postprocess_from_inference = True
+
     requires = TaskRequirements(
         sampled_logprobs=True, min_top_logprobs=DEFAULT_LOGPROBS
     )

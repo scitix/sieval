@@ -112,6 +112,22 @@ class TestCodeChanges:
         assert identity["args"] == {"label": "promoter"}
         assert "fallback" not in identity
 
+    def test_a_call_time_argument_or_infer_edit_invalidates_the_input(self, plugin):
+        pkg, load = plugin
+        before = _identity(load)
+        _edit(
+            pkg,
+            "task.py",
+            "return pre",
+            "return await self.model.agenerate(pre, n=self._k)",
+        )
+        after = _identity(load)
+        assert "./task.py:SeqTask.infer" in after["modules"]
+        assert preprocess_key(before) != preprocess_key(after)
+        assert preprocess_key(after) != preprocess_key(
+            _identity(load, {**ARGS, "k": 5})
+        )
+
     def test_an_edit_to_preprocess_code_changes_it(self, plugin):
         pkg, load = plugin
         before = _identity(load)
