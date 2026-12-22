@@ -6,7 +6,7 @@ AI-Generated Code - GPT-6.1 (OpenAI)
 from dataclasses import dataclass, field, replace
 from typing import Any, NotRequired, Self, TypedDict
 
-from sieval.core.models import ModelCallMeta
+from sieval.core.models import ModelCallMeta, ModelOutput
 from sieval.core.types import JSONValue
 from sieval.core.utils.serialization import obj_to_dict, sieval_record
 
@@ -116,6 +116,8 @@ class TaskStageOutput[T]:
 
     value: T
     meta: TaskStageMeta | None = None
+    #: Original responses for an inference whose value is a derived result.
+    responses: list[ModelOutput] | None = None
 
 
 @dataclass(frozen=True, slots=True)

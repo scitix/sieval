@@ -133,6 +133,7 @@ AI-Generated Code - Claude Opus 5 (1M context) (Anthropic)
 
 import os
 import re
+import sqlite3
 from functools import cache
 from typing import override
 
@@ -160,6 +161,7 @@ from sieval.core.tasks.metrics import (
     health_metrics,
     interval_metrics,
 )
+from sieval.core.tasks.run_meta import digest
 from sieval.core.utils.offload import GRADE_TIMEOUT, run_cpu_bound
 from sieval.datasets import SpiderDatasetSample
 
@@ -450,6 +452,10 @@ class SpiderZeroShotGenTask(
         dict[str, float | str | list[float] | dict[str, str]],
     ]
 ):
+    replay_infer = True
+    legacy_chat_prompt = True
+    postprocess_from_inference = True
+
     def __init__(
         self,
         dataset,
@@ -465,6 +471,17 @@ class SpiderZeroShotGenTask(
         self._db_dir = db_dir
         self._tables_json_path = tables_json_path
         self._test_suite_db_dir = test_suite_db_dir
+
+    @override
+    def grader_args(self):
+        # An unchanged sample can read new DDL or example rows from the same
+        # database path. Recheck requests only when a selected prefix changed.
+        dbs = {row["db_id"] for row in self.dataset.test_set or ()}
+        try:
+            schemas = {db: digest(build_prompt(self._db_path(db), "")) for db in dbs}
+        except sqlite3.Error as exc:
+            raise ValueError("Cannot identify Spider schemas") from exc
+        return {**super().grader_args(), "schema_digest": digest(schemas)}
 
     def _staged(self, attribute: str, override_value: str | None) -> str:
         """Resolve a staged path from the constructor or the dataset.

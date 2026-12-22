@@ -308,6 +308,7 @@ class PreprocessIdentity(TypedDict):
     modules: dict[str, str]
     args: dict[str, JSONValue]
     splits: NotRequired[dict[str, str]]
+    infer_roles: NotRequired[str]
     fallback: NotRequired[str]
 
 

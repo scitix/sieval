@@ -111,6 +111,7 @@ from sieval.core.tasks.run_meta import (
     empty_identity,
     grader_key,
     grader_task,
+    grader_task_v0_10_0,
     grading_identities,
     inference_identity,
     inference_matches,
@@ -151,6 +152,7 @@ from sieval.core.utils.meta import (
 from .engine_loss import EngineDiedError, EngineGuard
 from .request_reuse import (
     candidate_roles,
+    inference_helpers,
     judge_roles,
     recorded_calls,
     recorded_judges,
@@ -701,6 +703,7 @@ class TaskRunner:
         self._turns: dict[str | int, int] = {}
         self._feedback_replay: dict[str | int, CallTrace] = {}
         self._feedback_roles: dict[int, str] = {}
+        self._infer_helpers: dict[int, str] = {}
         self._request_builder_changed = False
         self._legacy_direct = False
         self._prefixes: dict[str | int, CallTrace] = {}
@@ -1283,10 +1286,19 @@ class TaskRunner:
         block = (self._recorded or {}).get("identity") or {}
         # Two classes can share a module digest even when they construct
         # different calls (e.g. a task outside the walked packages).
-        self._request_builder_changed = self._task.replay_infer and (
-            (block.get("postprocess") or {}).get("task")
-            != grader_task(type(self._task))
-        )
+        self._request_builder_changed = False
+        if self._task.replay_infer:
+            task_cls = type(self._task)
+            if block.get("schema") == 1:
+                # Schema 1 names the task in the combined grader. Its prompt
+                # must still pass the separate rendered-prompt comparison.
+                self._request_builder_changed = (block.get("grader") or {}).get(
+                    "task"
+                ) not in (grader_task(task_cls), grader_task_v0_10_0(task_cls))
+            else:
+                self._request_builder_changed = (block.get("postprocess") or {}).get(
+                    "task"
+                ) != grader_task(task_cls)
         self._legacy_direct = bool(
             self._task.legacy_chat_prompt
             and block.get("schema") == 5
@@ -1831,7 +1843,7 @@ class TaskRunner:
 
             if trace is not None:
                 values = (
-                    list(responses(inner))
+                    list(responses(self._task, val))
                     if stage == TaskStage.INFERRED
                     else list(iter_grader_outputs(inner))
                 )
@@ -1889,13 +1901,13 @@ class TaskRunner:
             and isinstance(self._subject, Model)
         ):
             trace = self._prefixes.pop(ctx.sample_id, None) or CallTrace(
-                candidate_roles(self._subject, ctx)
+                candidate_roles(self._subject, ctx, self._infer_helpers)
             )
             if ctx.iteration <= self._turns.get(ctx.sample_id, -1):
                 old = await self._loader.recorded_turn(ctx.sample_id, ctx.iteration)
                 if old is not None:
                     trace.previous = recorded_calls(
-                        old, TaskStage.INFERRED, responses(old.infer_result)
+                        old, TaskStage.INFERRED, responses(self._task, old.infer_result)
                     )
                 if not trace.previous:
                     self._turns.pop(ctx.sample_id, None)
@@ -2915,7 +2927,9 @@ class TaskRunner:
             outcome, new_ctx = await self._plan_sample(ctx)
             if (
                 self._feedback_roles
-                and outcome in ("regraded", "repostprocessed")
+                and (
+                    outcome in ("regraded", "repostprocessed") or sid in self._prefixes
+                )
                 and (prior := recorded_judges(ctx))
             ):
                 self._feedback_replay[sid] = CallTrace(
@@ -3025,6 +3039,7 @@ class TaskRunner:
                 self._input_stamp(current_data),
                 self._prefixes,
                 self._legacy_direct,
+                self._infer_helpers,
             )
             if updated is None:
                 return "restarted", restart
@@ -3033,13 +3048,15 @@ class TaskRunner:
                     updated.preprocess_result,
                     meta=updated.stage_meta[TaskStage.PREPROCESSED.value][-1],
                 ).make_snapshot()
+            changed_result = updated.infer_result != ctx.infer_result
             changed_input = (
                 changed_data or updated.preprocess_result != ctx.preprocess_result
             )
             ctx = updated
-            if changed_input:
+            if changed_input or changed_result:
                 if (
                     self._task.postprocess_from_inference
+                    and not changed_result
                     and ctx.postprocess_result is not None
                     and self._sample_grading_change(ctx) != "postprocess"
                 ):
@@ -3336,6 +3353,13 @@ class TaskRunner:
             )
             if judges and self._task.replay_infer:
                 self._feedback_roles = judge_roles(self._task, self._judge_weights)
+                if self._task.replay_infer_roles:
+                    helpers = inference_helpers(self._task, self._judge_weights)
+                    self._infer_helpers = {
+                        id(model): helpers[role]
+                        for role, model in self._task.judge_models().items()
+                        if role in helpers and id(model) in self._feedback_roles
+                    }
             task_cls = type(self._task)
             code = self._stage_code_once([j["role"] for j in judges])
             grading = grading_identities(
@@ -3380,7 +3404,9 @@ class TaskRunner:
             try:
                 roles = [j["role"] for j in self._current_judges()]
                 code = self._stage_code_once(roles)["preprocess"]
-                self._preprocess = task_preprocess_identity(self._task, code)
+                self._preprocess = task_preprocess_identity(
+                    self._task, code, self._judge_weights
+                )
             except IDENTITY_ERRORS as exc:
                 logger.warning("Preprocess identity unavailable: {}", exc)
                 self._preprocess = None

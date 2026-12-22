@@ -328,3 +328,37 @@ async def test_older_prompt_comparison_never_sends_from_plan(tmp_path):
     )
     work = await plan.plan_run()
     assert (model.call_count, work["to_infer"]) == (0, 1)
+
+
+class Derived(Direct):
+    replay_infer = True
+    postprocess_from_inference = False
+
+    async def infer(self, pre, ctx):
+        from sieval.core.tasks import TaskStageOutput
+
+        answer = await self.model.agenerate(pre["prompt"])
+        return TaskStageOutput(value=ctx.raw_sample["answer"], responses=[answer])
+
+    async def postprocess(self, inf, ctx):
+        return await super().postprocess(inf.responses[0], ctx)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("each", [True, False])
+async def test_replay_rebuilds_derived_value_and_keeps_raw_evidence(tmp_path, each):
+    for i, ref in enumerate(["2", "3", "3", "4"]):
+        runner, task, model = make_runner(
+            tmp_path,
+            [dict(SAMPLES[0], answer=ref)],
+            cls=Derived,
+            name=str(i),
+            resume=str(tmp_path / str(i - 1)) if i else None,
+            record_each_stage=each,
+        )
+        await runner.arun()
+        assert model.call_count == int(not i)
+        record = (await load(task, runner.root_dir, each))[0]
+        assert record.infer_result.value == ref
+        assert record.infer_result.responses[0].texts == ["2"]
+        assert record.feedback_result["rollouts"][0]["correct"] == (i == 0)

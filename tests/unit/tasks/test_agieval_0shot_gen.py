@@ -7,6 +7,7 @@ group macros.
 AI-Generated Code - Claude Opus 5 (1M context) (Anthropic)
 """
 
+import json
 from typing import cast
 from unittest.mock import AsyncMock, patch
 
@@ -25,6 +26,7 @@ from sieval.core.models import (
     TextPart,
 )
 from sieval.core.models.chat_model import ChatModel
+from sieval.core.runners import TaskRunner
 from sieval.core.tasks import (
     TaskContext,
     build_judgement_record,
@@ -41,7 +43,7 @@ from sieval.core.tasks.metrics import (
 )
 from sieval.datasets.agieval import AGIEvalDataset, AGIEvalDatasetSample
 from sieval.tasks.agieval_0shot_gen import AGIEvalZeroShotGenTask
-from tests.conftest import HandlerTransport
+from tests.conftest import HandlerTransport, MockDataset, make_config
 
 
 class _ScriptedChatModel(ChatModel):
@@ -465,3 +467,65 @@ async def test_report_declares_which_key_the_headline_came_from():
     # Failures live in `fails` and are absent from every per-subset accuracy, so
     # the headline is averaged over the judged samples, not the requested ones.
     assert metrics[DENOMINATOR_FIELD] == DENOMINATOR_JUDGED
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("use_self", [True, False])
+async def test_resume_replays_both_stages_only_for_the_same_extractor(
+    tmp_path, use_self
+):
+    async def run(label, extractor, weights=None, **options):
+        model = _ScriptedChatModel(reply=" D")
+        task = AGIEvalZeroShotGenTask(
+            MockDataset([dict(_sample(label=label))]), model, extractor=extractor
+        )
+        runner = TaskRunner(
+            task, make_config(tmp_path, **options), judge_weights=weights
+        )
+        report = await runner.arun()
+        assert report["fails"] == 0
+        if weights:
+            from sieval.core.runners import task_resume_plan
+
+            meta = json.loads((runner.root_dir / "meta.json").read_text())
+            keys = {"deterministic": False, "max_iterations": None, "max_retries": None}
+            for checkpoint, expected in [
+                ("checkpoint-2", "same"),
+                ("checkpoint-3", "differs"),
+            ]:
+                stages = task_resume_plan(
+                    task,
+                    meta,
+                    runner_keys=keys,
+                    judge_weights={"extractor": checkpoint},
+                )["stages"]
+                assert stages["preprocess"] == expected
+        return report["score"], len(model.requests)
+
+    first = _ScriptedChatModel("reader", reply=" D")
+    assert await run("D", "self" if use_self else first) == (100, 2 if use_self else 1)
+    assert len(first.requests) == (0 if use_self else 1)
+    same = _ScriptedChatModel("reader", reply=" B")
+    assert await run("B", "self" if use_self else same, resume=True) == (0, 0)
+    assert not same.requests
+
+    # No row change. The reasoning survives, but an extractor change must
+    # invalidate its own response even though the question stayed fixed.
+    name = "mock-chat" if use_self else "new-reader"
+    changed = _ScriptedChatModel(name, reply=" B")
+    assert await run("B", changed, resume=True) == (100, 0)
+    assert len(changed.requests) == 1
+    assert " D" in _message_text(_chat_messages(changed.requests[0])[1])
+
+    resampled = _ScriptedChatModel(name, reply=" D", temperature=0.2)
+    assert await run("B", resampled, resume=True) == (0, 0)
+    assert len(resampled.requests) == 1
+
+    reloaded = _ScriptedChatModel(name, reply=" B", temperature=0.2)
+    weights = {"extractor": "checkpoint-2"}
+    assert await run("B", reloaded, weights, resume=True) == (100, 0)
+    assert len(reloaded.requests) == 1
+
+    prefixed = _ScriptedChatModel("models/" + name, reply=" D", temperature=0.2)
+    assert await run("B", prefixed, weights, resume=True) == (0, 0)
+    assert len(prefixed.requests) == 1

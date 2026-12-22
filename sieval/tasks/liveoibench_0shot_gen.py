@@ -155,6 +155,9 @@ class LiveOIBenchZeroShotGenTask(
         dict[str, float | str],
     ]
 ):
+    replay_infer = True
+    legacy_chat_prompt = True
+
     services = frozenset({CODE_EVAL})
 
     def __init__(

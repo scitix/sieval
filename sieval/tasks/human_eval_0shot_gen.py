@@ -64,6 +64,10 @@ class HumanEvalZeroShotGenTask(
         dict[str, float | str | list[float] | dict[str, str]],
     ]
 ):
+    replay_infer = True
+    legacy_chat_prompt = True
+    postprocess_from_inference = True
+
     services = frozenset({CODE_EVAL})
 
     def __init__(

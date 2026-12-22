@@ -18,6 +18,8 @@ correct answer, as the real one did, and counts what it is asked.
 AI-Generated Code - Claude Opus 5.5 (Anthropic)
 """
 
+import hashlib
+import inspect
 import json
 import shutil
 import sys
@@ -44,6 +46,7 @@ from sieval.core.tasks.run_meta import (
     GRADING_STAGES,
     IDENTITY_SCHEMA,
     RESULT_SCHEMA_VERSION,
+    digest,
     is_code_identity,
 )
 from sieval.core.tasks.services import VENDORED_SERVICES_ENV
@@ -68,6 +71,31 @@ def _copy(release: str, tmp_path: Path, *, current_schema: bool = True) -> Path:
         meta = orjson.loads(path.read_bytes())
         meta["result_schema_version"] = RESULT_SCHEMA_VERSION
         path.write_bytes(orjson.dumps(meta))
+    return root
+
+
+def _unchanged_task(release: str, tmp_path: Path) -> Path:
+    """Model an unchanged module for schema 1, which hashed the entire file.
+
+    Verify that removing only the new replay declarations recovers the exact
+    source recorded in each fixture before aligning its temporary copy.
+    """
+    root = _copy(release, tmp_path)
+    meta = _meta(root)
+    grader = meta["identity"]["grader"]
+    module = HumanEvalZeroShotGenTask.__module__
+    key = module if release == "0.10.0" else module.replace(".", "/") + ".py"
+    source = Path(inspect.getfile(HumanEvalZeroShotGenTask)).read_bytes()
+    old = source.replace(
+        b"    replay_infer = True\n"
+        b"    legacy_chat_prompt = True\n"
+        b"    postprocess_from_inference = True\n\n",
+        b"",
+    )
+    assert grader["modules"][key] == "sha256:" + hashlib.sha256(old).hexdigest()
+    grader["modules"][key] = "sha256:" + hashlib.sha256(source).hexdigest()
+    grader["digest"] = digest({k: v for k, v in grader.items() if k != "digest"})
+    (root / TASK / "meta.json").write_bytes(orjson.dumps(meta))
     return root
 
 
@@ -221,11 +249,23 @@ def _recorded_service(release: str) -> dict:
 @pytest.mark.usefixtures("next_release")
 @pytest.mark.parametrize("release", RELEASES)
 class TestResumeAcrossReleases:
-    def test_an_unchanged_task_keeps_every_verdict_and_upgrades_the_identity(
+    def test_whole_module_drift_regrades_without_inference(
         self, release, tmp_path, evaluator
     ):
         served = evaluator(_recorded_service(release))
         root = _copy(release, tmp_path)
+        report = _resume(_config(tmp_path), root)
+        run = _meta(root)["runs"][-1]
+        assert run["reran"] == ["postprocess", "feedback", "report"]
+        assert run["resume"]["restarted"] == 0
+        assert len(served.programs) == 5
+        assert report["score"] == 20.0
+
+    def test_an_unchanged_task_keeps_every_verdict_and_upgrades_the_identity(
+        self, release, tmp_path, evaluator
+    ):
+        served = evaluator(_recorded_service(release))
+        root = _unchanged_task(release, tmp_path)
         recorded = _meta(root)
         assert recorded["identity"]["schema"] == 1
 
@@ -269,7 +309,7 @@ class TestResumeAcrossReleases:
         """A schema-2 block upgraded in place equals the one computed for a
         fresh run of the same task, stage by stage."""
         evaluator(_recorded_service(release))
-        root = _copy(release, tmp_path)
+        root = _unchanged_task(release, tmp_path)
         _resume(_config(tmp_path), root)
         upgraded = _meta(root)["identity"]
 
@@ -292,7 +332,7 @@ class TestResumeAcrossReleases:
         """The recorded prompts no longer render: preprocess changed, so the
         upgrade restarts every sample instead of keeping its inference."""
         evaluator(_recorded_service(release))
-        root = _copy(release, tmp_path)
+        root = _unchanged_task(release, tmp_path)
         _patch_preprocess(tmp_path, monkeypatch)
         # The refused connections retry; skip the SDK's backoff, not the retries.
         monkeypatch.setattr(
@@ -318,7 +358,7 @@ class TestResumeAcrossReleases:
 
     def test_a_changed_grader_regrades(self, release, tmp_path, evaluator):
         served = evaluator(_recorded_service(release))
-        root = _copy(release, tmp_path)
+        root = _unchanged_task(release, tmp_path)
 
         report = _resume(_config(tmp_path, args={"timeout": 4.0}), root)
 
@@ -341,7 +381,7 @@ class TestResumeAcrossReleases:
         """After the upgrade, a change to `report` alone recomputes
         `report.json` from the records: no code-eval call, no model call."""
         served = evaluator(_recorded_service(release))
-        root = _copy(release, tmp_path)
+        root = _unchanged_task(release, tmp_path)
         config = _config(tmp_path)
         _resume(config, root)
 

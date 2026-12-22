@@ -129,6 +129,10 @@ class QuoteBenchTask(
 ):
     """Abstract: a leaf sets SYSTEM_PROMPT and CONTRACT and nothing else."""
 
+    replay_infer = True
+    legacy_chat_prompt = True
+    postprocess_from_inference = True
+
     services = frozenset({CODE_EVAL})
 
     #: Upstream's system prompt for this contract, used verbatim.
