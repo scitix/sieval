@@ -1,0 +1,135 @@
+"""Per-sample replay against a real prepared request and persisted records.
+
+AI-Generated Code - GPT-6 (OpenAI)
+"""
+
+import json
+
+import pytest
+
+from sieval.core.runners import TaskRunner
+from sieval.core.tasks.consts import TaskStage
+from sieval.core.tasks.loader import TaskLoader
+from tests.conftest import MockCountingChatModel, MockDataset, make_config
+from tests.unit.core.runners.test_stage_resume import ANSWERS, SAMPLES, QATask
+
+
+class Direct(QATask):
+    replay_infer = True
+    postprocess_from_inference = True
+
+    async def infer(self, pre, ctx):
+        return await self.model.agenerate(pre["prompt"], n=self._n)
+
+
+class Extract(Direct):
+    postprocess_from_inference = False
+
+    async def postprocess(self, inf, ctx):
+        result = await super().postprocess(inf, ctx)
+        result["rollouts"][0]["prediction"] = ctx.raw_sample["answer"]
+        return result
+
+
+def make_runner(tmp_path, rows, *, cls=Direct, name="result", **options):
+    model = MockCountingChatModel(answers=ANSWERS)
+    task = cls(dataset=MockDataset(rows), model=model, name="qa")
+    config = make_config(tmp_path, result_dir=str(tmp_path / name), **options)
+    return TaskRunner(task, config), task, model
+
+
+async def load(task, root, each=True):
+    loader = TaskLoader(task=task, root_dir=root)
+    records = await loader.load_initial_state()
+    await loader.hydrate(
+        records, set(), include_stages=set(TaskStage), record_each_stage=each
+    )
+    return records
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("cls", [Direct, Extract])
+@pytest.mark.parametrize("each", [True, False])
+async def test_answer_edit_reuses_request_but_refreshes_reference(tmp_path, cls, each):
+    first, _, _ = make_runner(tmp_path, SAMPLES, cls=cls, record_each_stage=each)
+    await first.arun()
+    rows = [dict(SAMPLES[0], answer="9"), *SAMPLES[1:]]
+    cfg = {"cls": cls, "record_each_stage": each, "resume": str(first.root_dir)}
+    plan, _, candidate = make_runner(tmp_path, rows, name="plan", **cfg)
+    work = await plan.plan_run()
+    assert (work["to_infer"], work["to_grade"], candidate.call_count) == (0, 1, 0)
+    runner, task, model = make_runner(tmp_path, rows, name="second", **cfg)
+    await runner.arun()
+    assert model.call_count == 0
+    assert task.calls["feedback"] == 1
+    assert task.calls["postprocess"] == int(cls is Extract)
+    records = await load(task, runner.root_dir, each)
+    assert records[0].preprocess_result["reference"] == "9"
+    assert records[0].feedback_result["rollouts"][0]["correct"] is (cls is Extract)
+    assert records[0].infer_result.texts == ["2"]
+    assert (await load(task, first.root_dir, each))[0].preprocess_result[
+        "reference"
+    ] == "2"
+    again, task, model = make_runner(
+        tmp_path,
+        rows,
+        name="third",
+        cls=cls,
+        record_each_stage=each,
+        resume=str(runner.root_dir),
+    )
+    await again.arun()
+    assert model.call_count == task.calls["feedback"] == 0
+    assert (await load(task, again.root_dir, each))[0].preprocess_result[
+        "reference"
+    ] == "9"
+
+
+@pytest.mark.anyio
+async def test_prompt_edit_and_answer_edit_in_same_batch(tmp_path):
+    first, _, _ = make_runner(tmp_path, SAMPLES)
+    await first.arun()
+    rows = [
+        dict(SAMPLES[0], question="What is 3+4?"),
+        dict(SAMPLES[1], answer="7"),
+        SAMPLES[2],
+    ]
+    runner, task, model = make_runner(tmp_path, rows, resume=True)
+    await runner.arun()
+    assert model.call_count == 1
+    counts = json.loads((runner.root_dir / "meta.json").read_text())["runs"][-1][
+        "resume"
+    ]
+    assert (counts["restarted"], counts["regraded"], counts["kept"]) == (1, 1, 1)
+    records = await load(task, runner.root_dir)
+    assert records[0].infer_result.texts == ["unknown"]
+    assert records[1].preprocess_result["reference"] == "7"
+
+
+class Dialogue(Direct):
+    replay_infer = True
+
+    async def infer(self, pre, ctx):
+        first = await self.model.agenerate(pre["prompt"])
+        second = await self.model.agenerate(first.texts[0] + ctx.raw_sample["suffix"])
+        return [first, second]
+
+    async def postprocess(self, inf, ctx):
+        return await super().postprocess(inf[-1], ctx)
+
+
+@pytest.mark.anyio
+async def test_second_request_changes_replays_only_first(tmp_path):
+    first, _, model = make_runner(
+        tmp_path, [dict(SAMPLES[0], suffix="a")], cls=Dialogue
+    )
+    await first.arun()
+    assert model.call_count == 2
+    runner, task, model = make_runner(
+        tmp_path, [dict(SAMPLES[0], suffix="b")], cls=Dialogue, resume=True
+    )
+    await runner.arun()
+    assert model.call_count == 1
+    rec = (await load(task, runner.root_dir))[0]
+    assert rec.infer_result[0].texts == ["2"]
+    assert rec.stage == TaskStage.FINAL
