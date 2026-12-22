@@ -174,6 +174,9 @@ class Task[
     #: work must be direct agenerate / alogprobs calls to the candidate model.
     #: Resume planning may execute both methods with model sends disabled.
     replay_infer: ClassVar[bool] = False
+    #: Historical runs of this task made exactly one chat call and passed
+    #: pre["prompt"] verbatim. A legacy trace may omit the messages themselves.
+    legacy_chat_prompt: ClassVar[bool] = False
     #: Postprocess depends only on inference output and tracked settings.
     #: No raw sample, prompt, reference, or other context is read.
     postprocess_from_inference: ClassVar[bool] = False
@@ -184,6 +187,7 @@ class Task[
         # when replacing a method, including via a mixin.
         for flag, methods in (
             ("replay_infer", ("preprocess", "infer")),
+            ("legacy_chat_prompt", ("preprocess", "infer")),
             ("postprocess_from_inference", ("postprocess",)),
         ):
             if flag in vars(cls) or not getattr(cls, flag):

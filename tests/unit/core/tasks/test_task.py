@@ -117,6 +117,7 @@ class _ConcreteTask(Task):
 def test_replay_promises_follow_the_methods_they_cover():
     class Pure(_ConcreteTask):
         replay_infer = True
+        legacy_chat_prompt = True
         postprocess_from_inference = True
 
     class ReportOnly(Pure):
@@ -143,6 +144,8 @@ def test_replay_promises_follow_the_methods_they_cover():
     assert not NewRequest.replay_infer and NewRequest.postprocess_from_inference
     assert NewExtraction.replay_infer and not NewExtraction.postprocess_from_inference
     assert Reconfirmed.replay_infer
+    assert ReportOnly.legacy_chat_prompt and NewExtraction.legacy_chat_prompt
+    assert not NewRequest.legacy_chat_prompt and not Reconfirmed.legacy_chat_prompt
 
 
 class _ModelLessTask(_ConcreteTask):

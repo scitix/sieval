@@ -18,6 +18,7 @@ from datasets import Dataset as HFDataset
 from datasets import DatasetDict as HFDatasetDict
 
 from sieval.core.models import ChatModel, ModelOutput, Request, Response
+from sieval.core.runners import TaskRunner
 from sieval.core.tasks import (
     TaskContext,
     build_judgement_record,
@@ -51,7 +52,12 @@ from sieval.tasks.hmmt_nov_2025_0shot_gen import HMMTNov2025ZeroShotGenTask
 from sieval.tasks.imo_answer_bench_0shot_gen import IMOAnswerBenchZeroShotGenTask
 from sieval.tasks.math_500_0shot_gen import MATH500ZeroShotGenTask
 from sieval.tasks.smt_2025_0shot_gen import SMT2025ZeroShotGenTask
-from tests.conftest import HandlerTransport
+from tests.conftest import (
+    HandlerTransport,
+    MockCountingChatModel,
+    MockDataset,
+    make_config,
+)
 
 PROBLEM = "What is 6 times 7?"
 ANSWER = "42"
@@ -339,6 +345,43 @@ MATHARENA_FAMILY = [
 MATHARENA_IDS = [t.__name__ for t, _, _ in MATHARENA_FAMILY]
 
 TWO_BOXES = "Working it out.\nThe roots are \\boxed{2} and \\boxed{3}."
+
+
+@pytest.mark.parametrize(("task_cls", "dataset_cls", "field"), FAMILY, ids=IDS)
+@pytest.mark.anyio
+async def test_answer_edit_keeps_the_request_and_invalidates_dependent_extraction(
+    task_cls, dataset_cls, field
+):
+    task = _build(task_cls, dataset_cls, field)
+    assert task.replay_infer and task.legacy_chat_prompt
+    assert task.postprocess_from_inference == (task_cls.__name__ not in MATHARENA_IDS)
+    before = _sample(field)
+    after = {**before, "answer": "2,3"}
+    first = await task.preprocess(before, TaskContext(sample_id=0, raw_sample=before))
+    second = await task.preprocess(after, TaskContext(sample_id=0, raw_sample=after))
+    assert first["prompt"] == second["prompt"]
+    assert first["reference"] != second["reference"]
+
+
+@pytest.mark.anyio
+async def test_resume_reextracts_aime_boxes_without_reinferring(tmp_path, monkeypatch):
+    async def compare(_fn, gold, pred, **_kwargs):
+        return gold == pred
+
+    cls = AIME2026ZeroShotGenTask
+    monkeypatch.setattr(_grader_module(cls), "run_cpu_bound", compare)
+
+    def runner(gold, **options):
+        model = MockCountingChatModel(default_answer=TWO_BOXES)
+        task = cls(MockDataset([{"problem": PROBLEM, "answer": gold}]), model)
+        return TaskRunner(task, make_config(tmp_path, **options)), model
+
+    first, original = runner("42")
+    assert (await first.arun())["score"] == 0
+    assert original.call_count == 1
+    revised, model = runner("2,3", resume=True)
+    assert (await revised.arun())["score"] == 100
+    assert model.call_count == 0
 
 
 @pytest.mark.parametrize(

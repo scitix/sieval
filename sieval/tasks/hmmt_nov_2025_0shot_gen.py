@@ -89,6 +89,9 @@ class HMMTNov2025ZeroShotGenTask(
         dict[str, float | str | list[float] | dict[str, str]],
     ],
 ):
+    replay_infer = True
+    legacy_chat_prompt = True
+
     def __init__(self, dataset, model, name: str | None = None, k: int = 1, n: int = 1):
         super().__init__(dataset=dataset, model=model, name=name)
         if k > n:

@@ -9,6 +9,7 @@ from datasets import DatasetDict as HFDatasetDict
 
 from sieval.core.models import Request, Response
 from sieval.core.models.chat_model import ChatModel
+from sieval.core.runners import TaskRunner
 from sieval.core.tasks import (
     TaskContext,
     build_judgement_record,
@@ -17,7 +18,12 @@ from sieval.core.tasks import (
 )
 from sieval.datasets.mmlu import MMLUDataset, MMLUDatasetSample
 from sieval.tasks.mmlu_0shot_gen import MMLUZeroShotGenTask
-from tests.conftest import HandlerTransport
+from tests.conftest import (
+    HandlerTransport,
+    MockCountingChatModel,
+    MockDataset,
+    make_config,
+)
 
 
 class _StubChatModel(ChatModel):
@@ -78,3 +84,16 @@ async def test_report_excludes_fails_from_denominator():
     assert report["fails"] == 1
     assert report["score"] == 100.0  # 1/1; fails excluded from the denominator
     assert report["score_other"] == 100.0
+
+
+@pytest.mark.anyio
+async def test_corrected_choice_reuses_prediction_and_updates_score(tmp_path):
+    async def score(answer, **options):
+        model = MockCountingChatModel(default_answer="Answer: A")
+        task = MMLUZeroShotGenTask(MockDataset([dict(_sample(answer=answer))]), model)
+        report = await TaskRunner(task, make_config(tmp_path, **options)).arun()
+        return report["score"], model.call_count
+
+    assert await score(0) == (100, 1)
+    assert await score(1, resume=True) == (0, 0)
+    assert await score(1, resume=True) == (0, 0)
