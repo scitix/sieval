@@ -32,8 +32,8 @@ produced the current ``report.json``:
 ``report``       The same for ``report`` and ``problem_groups``.
 ===============  ============================================================
 
-A change to one stage reruns it and every stage after it; a ``preprocess``
-change restarts every sample.
+A change to ``preprocess`` rechecks every sample. The runner can reuse
+responses for matching requests and reruns affected grading stages.
 
 How the candidate is served is recorded per run in ``runs[].serving``
 (:func:`serving_fingerprint`) and never compared. A bound ``Model`` is

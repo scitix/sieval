@@ -412,15 +412,42 @@ stage that changed:
 
 | Differs | Resume |
 | --- | --- |
-| `data` (the selected samples) | Those samples rerun from the start; the rest are kept |
-| `preprocess` (prompt rendering: its code and the arguments it reads) | Every sample reruns from the start |
+| `data` (the selected samples) | Recheck affected samples. Keep the rest. |
+| `preprocess` (request construction in `preprocess` and `infer`) | Recheck every sample |
 | `inference` (what the model is asked: request arguments, dialect, the task's inference arguments, `deterministic`, `max_iterations`, `max_retries`, context limit; and what the served model computes with: `dtype`, `quantization`, `kv_cache_dtype`, model overrides) | Refused, naming the stage |
 | `postprocess` (answer extraction) | `postprocess`, `feedback` and `report` rerun on the recorded inference |
 | `feedback` (scoring: judges, their prompts and sampling, services) | `feedback` and `report` rerun on the recorded `postprocess` |
 | `report` (metric aggregation) | `report.json` is recomputed from the recorded samples: no engine starts, no judge is called |
 
-So a grading or report change is a plain `--resume`. A sample past iteration 0
-restarts instead of rolling back to a grading stage.
+For example, correct a reference answer and run with `--resume`. A task that
+supports offline replay renders the new input and compares the prepared request,
+including messages, sampling options and the effective output budget. If it
+matches, the task keeps the response, grades against the new reference and
+updates the report. Extraction runs again unless the task declares it depends
+only on the response and tracked settings. A reference included in a prompt
+can change the request and trigger inference.
+
+Replay stays within the recorded sample, repeat, turn and call position.
+Each request digest lives in the stage's `identity.request.<index>`. A changed
+request ends reuse of that sequence. Later iterations restart from the first
+turn and can replay a matching prefix as feedback is recomputed. Planning
+reserves inference when the remaining turns cannot be checked offline.
+Feedback can reuse a judge's recorded text output when the judge role, model
+settings and actual request still match. The judge may still need to start.
+
+Task authors can set `replay_infer = True` only for deterministic, offline
+`preprocess` and `infer` methods whose only external work is direct candidate
+`agenerate` or `alogprobs` calls. Return the original model output or an ordered
+list of outputs. Planning can run those methods with model sends disabled.
+Set `postprocess_from_inference = True` only when extraction never reads the
+sample, reference or prompt. Reconfirm these declarations when overriding the
+methods. Tasks with external side effects should leave replay off.
+
+Missing request evidence, remote media or an incomplete response requires
+fresh inference after an input change. For audited single-call tasks declaring
+`legacy_chat_prompt`, a 0.21.1 OpenAI chat record can supply the original
+messages from `pre["prompt"]` and the remaining request fields from the
+recorded call and response.
 
 How the model is served is not part of `inference`, so it never refuses a
 resume: a run on 1 GPU resumes on 8, and one served by an engine `sieval run`
@@ -494,22 +521,24 @@ and dialect, the task's `n`, `stop` and `logprobs`, and what it applies from
 its own `args` (`Task.applied_request_args()`: by default a `max_tokens` it
 holds as `self._max_tokens`). It leaves out the model's `extra`, the window,
 numerics, parsers, runner keys and transport keys (`timeout`, `stream`), so
-results of one task on different models under the same dialect share it. No
-resume compares it: `applied_request_args()` must report only an argument
-`preprocess` also reads, whose change already reruns every sample.
+results of one task on different models under the same dialect share it. Resume
+checks this key as well as the inference digest. When a task applies overrides,
+missing request keys also prevent reuse.
 
 Each grading stage's identity holds the code its Task method reaches, the task
-class and `grader_args()`; `feedback` also holds every judge and service.
-`grader_args()` counts every constructor argument, read after `setup()`, except
+class and the arguments it can read. A directly stored argument used only
+in `report`, such as a metric's `k`, can change without regrading. Uncertain
+dependencies keep their arguments. Judge and service dependencies also count.
+`grader_args()` starts with every constructor argument, read after `setup()`, except
 those in `GRADER_ARGS_EXCLUDED`; a task extends it with arguments that cannot
 change a verdict: `Task.GRADER_ARGS_EXCLUDED | {"grade_timeout"}`.
 
-The `preprocess` identity is the code `preprocess` reaches, the
+The `preprocess` identity covers the code `preprocess` and `infer` reach, the
 `grader_args()` it reads (all of them when the task overrides `grader_args`)
 and, for few-shot, a digest of the `fewshot_split` it draws from (every split
 but `test` when it names none). It is computed from code at setup, not from
 the prompts: the model's `extra` reaches the request, which `inference`
-digests. A preprocess change restarts every sample of the task.
+digests. A change triggers per-sample checks.
 
 The walk is static. A prompt that reads an environment variable, or a file
 through a reader it cannot see (`pd.read_csv`), is covered only through the
@@ -678,8 +707,8 @@ An unknown mode, or `--mode` without `--dry-run`, exits 2.
   a grading stage; `needs_inference` is whether `to_infer` is above zero.
 - `tasks.<task>.stages` compares each stage's recorded identity with this
   run's: `same`, `differs` or `unknown`. `rerun_from` is the stage the resume
-  reruns from (`preprocess` restarts every sample, `report` is a re-report),
-  else `null`; a data change shows in `resume_plan` as `restarted`.
+  rechecks from, or `null` if unchanged. See `resume_plan` for the per-sample
+  outcomes and `to_infer` for planned candidate work.
   `legacy_grader` is `kept` or `regrade` for a schema-1 directory;
   `legacy_preprocess` is `true` for a schema-1 or schema-2 directory, compared
   by rendering its recorded samples once. `stages` is `null` for a fresh start.
