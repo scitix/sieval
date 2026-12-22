@@ -15,6 +15,7 @@ from sieval.core.models import (
     TokenLogprob,
 )
 from sieval.core.models.gen_model import GenModel
+from sieval.core.runners import TaskRunner
 from sieval.core.tasks import (
     PromptRecord,
     TaskContext,
@@ -29,7 +30,7 @@ from sieval.tasks.hellaswag_kshot_ppl import (
     _argmax,
     _continuation_logprob,
 )
-from tests.conftest import HandlerTransport
+from tests.conftest import HandlerTransport, make_config
 
 QUERY = "Activity label: a person"
 # Chosen so raw-LL argmax (acc) and length-normalized argmax (acc_norm) DIVERGE.
@@ -385,3 +386,21 @@ async def test_report_interval_rides_acc_norm_not_acc():
     # The task tests call report() directly, so the runner's finalizer never sees
     # this dict -- run the validator here or a missing declaration ships.
     assert interval_declaration_problems(report) == []
+
+
+@pytest.mark.anyio
+async def test_replay_echoed_logprobs_for_all_endings(tmp_path):
+    async def score(label, endings, **config):
+        row = _doc("Test", "A.", "he", endings, label)
+        ds = HellaSwagDataset(
+            _hf_dict=HFDatasetDict({"test": HFDataset.from_list([row])})
+        )
+        model = _PPLMockModel(CHOICES, LLS)
+        task = HellaSwagFewShotPPLTask(ds, model, n_shot=0)
+        report = await TaskRunner(task, make_config(tmp_path, **config)).arun()
+        return report["score"], len(model.calls)
+
+    assert await score("2", CHOICES) == (100, 4)
+    assert await score("0", CHOICES, resume=True) == (0, 0)
+    swapped = [*CHOICES[:2], CHOICES[3], CHOICES[2]]
+    assert await score("3", swapped, resume=True) == (100, 2)

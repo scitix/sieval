@@ -190,6 +190,9 @@ class CEvalFewShotCLPTask(
 ):
     """C-Eval few-shot next-token logprob evaluation for base models."""
 
+    replay_infer = True
+    postprocess_from_inference = True
+
     requires = TaskRequirements(
         sampled_logprobs=True, min_top_logprobs=DEFAULT_LOGPROBS
     )
