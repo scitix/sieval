@@ -7,6 +7,7 @@ group macros.
 AI-Generated Code - Claude Opus 5 (1M context) (Anthropic)
 """
 
+import json
 from typing import cast
 from unittest.mock import AsyncMock, patch
 
@@ -483,6 +484,22 @@ async def test_resume_replays_both_stages_only_for_the_same_extractor(
         )
         report = await runner.arun()
         assert report["fails"] == 0
+        if weights:
+            from sieval.core.runners import task_resume_plan
+
+            meta = json.loads((runner.root_dir / "meta.json").read_text())
+            keys = {"deterministic": False, "max_iterations": None, "max_retries": None}
+            for checkpoint, expected in [
+                ("checkpoint-2", "same"),
+                ("checkpoint-3", "differs"),
+            ]:
+                stages = task_resume_plan(
+                    task,
+                    meta,
+                    runner_keys=keys,
+                    judge_weights={"extractor": checkpoint},
+                )["stages"]
+                assert stages["preprocess"] == expected
         return report["score"], len(model.requests)
 
     first = _ScriptedChatModel("reader", reply=" D")
@@ -508,3 +525,7 @@ async def test_resume_replays_both_stages_only_for_the_same_extractor(
     weights = {"extractor": "checkpoint-2"}
     assert await run("B", reloaded, weights, resume=True) == (100, 0)
     assert len(reloaded.requests) == 1
+
+    prefixed = _ScriptedChatModel("models/" + name, reply=" D", temperature=0.2)
+    assert await run("B", prefixed, weights, resume=True) == (0, 0)
+    assert len(prefixed.requests) == 1

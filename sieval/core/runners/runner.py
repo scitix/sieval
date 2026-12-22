@@ -152,6 +152,7 @@ from sieval.core.utils.meta import (
 from .engine_loss import EngineDiedError, EngineGuard
 from .request_reuse import (
     candidate_roles,
+    inference_helpers,
     judge_roles,
     recorded_calls,
     recorded_judges,
@@ -3353,11 +3354,11 @@ class TaskRunner:
             if judges and self._task.replay_infer:
                 self._feedback_roles = judge_roles(self._task, self._judge_weights)
                 if self._task.replay_infer_roles:
+                    helpers = inference_helpers(self._task, self._judge_weights)
                     self._infer_helpers = {
-                        id(model): self._feedback_roles[id(model)]
+                        id(model): helpers[role]
                         for role, model in self._task.judge_models().items()
-                        if role in self._task.replay_infer_roles
-                        and id(model) in self._feedback_roles
+                        if role in helpers and id(model) in self._feedback_roles
                     }
             task_cls = type(self._task)
             code = self._stage_code_once([j["role"] for j in judges])

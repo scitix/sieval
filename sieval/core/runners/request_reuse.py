@@ -3,6 +3,7 @@
 AI-Generated Code - GPT-6 (OpenAI)
 """
 
+from collections.abc import Mapping
 from dataclasses import replace
 from typing import Any
 
@@ -73,6 +74,24 @@ def recorded_calls(
             return []
         pairs.append((key, output))
     return pairs
+
+
+def inference_helpers(task: Task, weights: Mapping[str, str] | None) -> dict[str, str]:
+    """Bind secondary calls to their exact model, dialect and weights.
+
+    Grader comparisons can normalize service-specific name prefixes. A
+    candidate request omits the model from its body digest, so keep the
+    original identifier here as well as the normalized judge identity.
+    """
+    models = {
+        k: v for k, v in task.judge_models().items() if k in task.replay_infer_roles
+    }
+    return {
+        j["role"]: digest(
+            [j, models[j["role"]].meta()["model"], models[j["role"]].dialect_id]
+        )
+        for j in judge_identities(models, {}, weights=weights)
+    }
 
 
 def judge_roles(task: Task, weights: dict[str, str]) -> dict[int, str]:

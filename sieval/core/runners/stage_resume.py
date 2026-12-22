@@ -82,6 +82,8 @@ from sieval.core.tasks.services import service_identities
 from sieval.core.types import JSONValue
 from sieval.core.utils.atomic import atomic_write
 
+from .request_reuse import inference_helpers
+
 if TYPE_CHECKING:
     from sieval.core.tasks.task import Task
 
@@ -302,10 +304,7 @@ def task_preprocess_identity(
     if task.replay_infer_roles:
         # The same input can now require a different helper model. Trigger
         # request comparison even for a row with unchanged raw data.
-        helpers = {
-            k: v for k, v in task.judge_models().items() if k in task.replay_infer_roles
-        }
-        identity["infer_roles"] = digest(judge_identities(helpers, {}, weights=weights))
+        identity["infer_roles"] = digest(inference_helpers(task, weights))
         identity["digest"] = digest(
             {k: v for k, v in identity.items() if k != "digest"}
         )
@@ -371,6 +370,7 @@ def task_resume_plan(
     stated_serving: Mapping[str, JSONValue] | None = None,
     checkpoint_numerics: Mapping[str, JSONValue] | None = None,
     weights: str | None = None,
+    judge_weights: Mapping[str, str] | None = None,
     output_budget: OutputBudget | TokenBudgetPolicy | None = None,
 ) -> ResumePlan:
     """:func:`plan_resume` for *task* against a recorded ``meta.json``.
@@ -393,7 +393,9 @@ def task_resume_plan(
         checkpoint_numerics=checkpoint_numerics,
     )
     task_cls = type(task)
-    judges = judge_identities(task.judge_models(), task.judge_prompts())
+    judges = judge_identities(
+        task.judge_models(), task.judge_prompts(), weights=judge_weights
+    )
     services = service_identities(task_cls.services)
     args = task.grader_args()
     code = stage_code(
@@ -402,7 +404,7 @@ def task_resume_plan(
     grading = grading_identities(code, judges, services, args, grader_task(task_cls))
     applied = task.applied_request_args()
     current: dict[str, Any] = {
-        "preprocess": task_preprocess_identity(task, code["preprocess"]),
+        "preprocess": task_preprocess_identity(task, code["preprocess"], judge_weights),
         "inference": inference_identity(
             model=subject,
             task_args=with_output_budget(task.inference_args(), output_budget),
