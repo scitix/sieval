@@ -400,7 +400,7 @@ class MMMLUKShotClpTask(
         ],
     ) -> dict[str, float | str | list[float] | dict[str, str]]:
         # Infra failures (e.g. transient ReadError) are reported separately and
-        # excluded from the denominator, matching cmmlu_kshot_base_gen /
+        # excluded from the denominator, matching cmmlu_kshot_clp /
         # theoremqa: a scored-but-degenerate sample stays a final and counts as
         # wrong, but an unscored infra fail must not depress accuracy.
         total = len(finals)

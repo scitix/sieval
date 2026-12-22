@@ -65,12 +65,12 @@ STOP_SEQUENCES = ("[DONE]",)
         url="https://github.com/EleutherAI/lm-evaluation-harness/blob/1dd931087362abba74e0375c8c631295559f48b2/lm_eval/tasks/mbpp/mbpp.yaml",
         notes=(
             "Prompt, [DONE] stop token, and default task_id 2/3/4 few-shot "
-            "samples mirror lm-eval MBPP; n_shot (few-shot count) is "
-            "configurable "
-            "via YAML task args. Greedy generation (temperature=0, top_p=1, "
-            "max_tokens=1024). Published Qwen2.5-72B-Base MBPP 3-shot Pass@1 "
-            "is 76.0 (Qwen3 report, Table 3) and 72.6 (DeepSeek-V3 report, "
-            "Table 3); DeepSeek-V3 leaves its MBPP protocol unspecified, so "
+            "samples mirror lm-eval MBPP. Configure n_shot via YAML task args. "
+            "For greedy generation, set temperature=0, top_p=1 and "
+            "max_tokens=1024 on the model. Published Qwen2.5-72B-Base MBPP "
+            "3-shot Pass@1 is 76.0 (Qwen3 report, Table 3) and 72.6 "
+            "(DeepSeek-V3 report, Table 3). DeepSeek-V3 leaves its MBPP "
+            "protocol unspecified, so "
             "the gap to the Qwen-aligned number is a protocol difference, not "
             "an implementation error."
         ),
