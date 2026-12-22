@@ -2452,6 +2452,8 @@ class TaskRunner:
                 reason = "the served model's numerics: " + "; ".join(numerics)
             elif recorded == current["digest"] and parsers:
                 reason = "how the engine parses its output: " + "; ".join(parsers)
+            elif recorded == current["digest"]:
+                reason = "the task's applied request arguments differ or are unknown"
             else:
                 reason = f"recorded {recorded}, now {current['digest']}"
         elif identity is None and (
@@ -2600,6 +2602,7 @@ class TaskRunner:
             self._legacy_grader_keys(),
             self._legacy_inference_digest(),
             self._checkpoint_numerics,
+            require_request_key=bool(self._task.applied_request_args()),
         )
         if plan["legacy_preprocess"] and self._legacy_prompts_match is not None:
             plan["stages"]["preprocess"] = (
@@ -3143,6 +3146,8 @@ class TaskRunner:
             current["digest"] if current is not None else None,
             self._legacy_inference_digest(),
             numerics=current.get("numerics") if current is not None else None,
+            request_key=(current or {}).get("request_key"),
+            require_request_key=bool(self._task.applied_request_args()),
             recorded_numerics=self._recorded_numerics(),
             parsers=current.get("parsers") if current is not None else None,
             recorded_parsers=read_recorded_parsers(self._recorded),

@@ -617,7 +617,7 @@ def request_key(
     :func:`model_request_args` and the task's inference arguments, without the
     model's ``extra`` or the transport keys a request digest also drops
     (``timeout``, ``stream``). Unlike the ``inference`` digest it leaves out
-    the window, numerics and runner keys, so no resume compares it. *applied*
+    the window, numerics and runner keys. Resume checks both keys. *applied*
     is what the task applies from its own ``args``
     (``Task.applied_request_args``), with the same transport keys dropped;
     absent when it holds none, so a task that applies nothing keeps its key.
@@ -734,6 +734,8 @@ def inference_matches(
     current: str | None,
     legacy: str | None = None,
     *,
+    request_key: str | None = None,
+    require_request_key: bool = False,
     numerics: Numerics | None = None,
     recorded_numerics: Numerics | None = None,
     parsers: Parsers | None = None,
@@ -743,7 +745,9 @@ def inference_matches(
 
     *legacy* is this run's :func:`legacy_inference_digest`, used for a block
     of a :data:`LEGACY_INFERENCE_SCHEMAS` schema. ``None`` when either digest
-    is unknown. Equal digests still differ when *numerics*, this run's
+    is unknown. The request key also covers task call-time overrides. A
+    directory predating that key can only match without such overrides.
+    Equal digests still differ when *numerics*, this run's
     :func:`served_numerics`, and *recorded_numerics*
     (:func:`read_recorded_numerics`) differ (:func:`numerics_differences`),
     and when *parsers* and *recorded_parsers* do (:func:`parsers_differences`).
@@ -751,7 +755,13 @@ def inference_matches(
     if not isinstance(recorded, Mapping):
         return None
     stage = recorded.get("inference")
-    theirs = stage.get("digest") if isinstance(stage, Mapping) else None
+    if not isinstance(stage, Mapping):
+        return None
+    if require_request_key and (not request_key or not stage.get("request_key")):
+        return None
+    if stage.get("request_key", request_key) != request_key and request_key is not None:
+        return False
+    theirs = stage.get("digest")
     mine = legacy if recorded.get("schema") in LEGACY_INFERENCE_SCHEMAS else current
     if not isinstance(theirs, str) or mine is None:
         return None
@@ -1488,7 +1498,8 @@ def grader_task_v0_10_0(task_cls: type) -> str:
 #: The Task methods each code-identified stage starts from.
 STAGE_ENTRY_METHODS: Mapping[str, tuple[str, ...]] = MappingProxyType(
     {
-        "preprocess": ("preprocess",),
+        # Either method may build the request. Revalidate when either changes.
+        "preprocess": ("preprocess", "infer"),
         "postprocess": ("postprocess",),
         "feedback": ("feedback",),
         "report": ("report", "problem_groups"),
@@ -1558,7 +1569,7 @@ def _loaded_unfollowed(task_cls: type) -> set[str] | None:
         for node in ast.walk(tree):
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 methods.setdefault(node.name, []).append(node)
-    pending = ["preprocess", *SHARED_ENTRY_METHODS]
+    pending = [*STAGE_ENTRY_METHODS["preprocess"], *SHARED_ENTRY_METHODS]
     seen: set[str] = set()
     loaded: set[str] = set()
     while pending:
@@ -2253,7 +2264,7 @@ def stage_code(
     (:func:`_package_data`). A module that reads a file at import adds its
     package's data files without falling back, named in ``files``.
 
-    ``args`` names the *args* ``preprocess`` reads as ``self.<name>``,
+    ``args`` names the *args* ``preprocess`` or ``infer`` reads as ``self.<name>``,
     ``self._<name>`` or an attribute stored from one; all of them under a
     fallback, or when the task overrides ``grader_args``, which may return an
     argument kept under another name. ``splits`` is whether it reads a split

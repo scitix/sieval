@@ -204,6 +204,8 @@ def plan_resume(
     legacy_grader_keys: Iterable[str] = (),
     legacy_inference: str | None = None,
     checkpoint_numerics: Mapping[str, JSONValue] | None = None,
+    *,
+    require_request_key: bool = False,
 ) -> ResumePlan:
     """Compare a recorded ``meta.json`` with this run's identities, running nothing.
 
@@ -232,6 +234,8 @@ def plan_resume(
         block if isinstance(block, Mapping) else None,
         mine.get("digest") if isinstance(mine, Mapping) else None,
         legacy_inference,
+        request_key=mine.get("request_key") if isinstance(mine, Mapping) else None,
+        require_request_key=require_request_key,
         numerics=mine.get("numerics") if isinstance(mine, Mapping) else None,
         recorded_numerics=read_recorded_numerics(recorded_meta, checkpoint_numerics),
         parsers=mine.get("parsers") if isinstance(mine, Mapping) else None,
@@ -381,6 +385,7 @@ def task_resume_plan(
         task_cls, [j["role"] for j in judges], task_cls.services, list(args)
     )
     grading = grading_identities(code, judges, services, args, grader_task(task_cls))
+    applied = task.applied_request_args()
     current: dict[str, Any] = {
         "preprocess": task_preprocess_identity(task, code["preprocess"]),
         "inference": inference_identity(
@@ -393,7 +398,7 @@ def task_resume_plan(
                 inputs.recipe, inputs.stated_serving, inputs.checkpoint_numerics
             ),
             parsers=served_parsers(inputs.recipe, inputs.stated_serving),
-            applied=task.applied_request_args(),
+            applied=applied,
         ),
         **grading,
     }
@@ -408,6 +413,7 @@ def task_resume_plan(
             recipe=inputs.recipe,
         ),
         inputs.checkpoint_numerics,
+        require_request_key=bool(applied),
     )
 
 
