@@ -6,6 +6,7 @@ from unittest.mock import Mock
 
 import pytest
 
+from sieval.core.runners import TaskRunner
 from sieval.core.tasks import (
     build_judgement_record,
     build_prediction_record,
@@ -19,6 +20,7 @@ from sieval.datasets.ruler._shared import (
 )
 from sieval.datasets.ruler.ruler import _stamp
 from sieval.tasks.ruler_0shot_gen import RulerZeroShotGenTask
+from tests.conftest import MockCountingChatModel, MockDataset, make_config
 
 
 def _final(context_length, subtask, prediction, references):
@@ -286,7 +288,7 @@ class TestInferCap:
         task.model.agenerate = AsyncMock(return_value="out")
         ctx = SimpleNamespace(raw_sample={"gen_budget": 32})
 
-        result = asyncio.run(RulerZeroShotGenTask.infer(task, ["msg"], ctx))
+        result = asyncio.run(RulerZeroShotGenTask.infer(task, {"prompt": ["msg"]}, ctx))
 
         assert result == "out"
         task.model.agenerate.assert_awaited_once_with(["msg"], max_tokens=32)
@@ -357,7 +359,9 @@ class TestThinkBudgetReserveContract:
         task.model = Mock()
         task.model.agenerate = AsyncMock(return_value="out")
         asyncio.run(
-            RulerZeroShotGenTask.infer(task, ["msg"], SimpleNamespace(raw_sample=row))
+            RulerZeroShotGenTask.infer(
+                task, {"prompt": ["msg"]}, SimpleNamespace(raw_sample=row)
+            )
         )
 
         task.model.agenerate.assert_awaited_once_with(
@@ -384,7 +388,9 @@ class TestThinkBudgetReserveContract:
         task.model.agenerate = AsyncMock(return_value="out")
 
         asyncio.run(
-            RulerZeroShotGenTask.infer(task, ["msg"], SimpleNamespace(raw_sample=row))
+            RulerZeroShotGenTask.infer(
+                task, {"prompt": ["msg"]}, SimpleNamespace(raw_sample=row)
+            )
         )
 
         task.model.agenerate.assert_awaited_once_with(["msg"], max_tokens=8316)
@@ -594,3 +600,29 @@ class TestScenarios:
 
         assert tokens == 128
         assert prefill == ""
+
+
+@pytest.mark.anyio
+async def test_resume_compares_the_sample_generation_budget(tmp_path):
+    def runner(target, budget, **options):
+        row = {
+            "input": "Find the key.",
+            "answer_prefix": "Key:",
+            "outputs": [target],
+            "subtask": "niah_single_1",
+            "context_length": 4096,
+            "gen_budget": budget,
+        }
+        model = MockCountingChatModel(default_answer="Blue")
+        task = RulerZeroShotGenTask(MockDataset([row]), model)
+        return TaskRunner(task, make_config(tmp_path, **options)), model
+
+    initial, model = runner("Blue", 128)
+    assert (await initial.arun())["score"] == 100
+    assert model.call_count == 1
+    revised, model = runner("Red", 128, resume=True)
+    assert (await revised.arun())["score"] == 0
+    assert model.call_count == 0
+    resized, model = runner("Red", 64, resume=True)
+    assert (await resized.arun())["fails"] == 0
+    assert model.call_count == 1
